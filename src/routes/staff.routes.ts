@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateToken, STAFF_COOKIE } from '../middleware/auth.js';
-import { requireEventAdmin } from '../middleware/rbac.js';
+import { requireEventAdmin, requireEventFeature } from '../middleware/rbac.js';
 import { staffAccessService, StaffKind } from '../services/staffAccess.service.js';
 import { env } from '../config/env.js';
 
@@ -58,7 +58,7 @@ router.post('/staff-access', async (req: Request, res: Response, next: NextFunct
  * GET /api/events/:id/staff/:kind/:userId/link
  * Returns the exclusive link of a DJ or reader (event admins only).
  */
-router.get('/events/:id/staff/:kind/:userId/link', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/staff/:kind/:userId/link', authenticateToken, requireEventAdmin, requireEventFeature('staffLinks'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const target = parseStaffTarget(req);
     if (!target) {
@@ -76,7 +76,7 @@ router.get('/events/:id/staff/:kind/:userId/link', authenticateToken, requireEve
  * POST /api/events/:id/staff/:kind/:userId/send-link
  * E-mails the exclusive link to the DJ or reader.
  */
-router.post('/events/:id/staff/:kind/:userId/send-link', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/staff/:kind/:userId/send-link', authenticateToken, requireEventAdmin, requireEventFeature('staffLinks'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const target = parseStaffTarget(req);
     if (!target) {
@@ -94,7 +94,7 @@ router.post('/events/:id/staff/:kind/:userId/send-link', authenticateToken, requ
  * POST /api/events/:id/staff/:kind/:userId/regenerate-link
  * Issues a new exclusive link; the previous one stops working immediately.
  */
-router.post('/events/:id/staff/:kind/:userId/regenerate-link', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/staff/:kind/:userId/regenerate-link', authenticateToken, requireEventAdmin, requireEventFeature('staffLinks'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const target = parseStaffTarget(req);
     if (!target) {

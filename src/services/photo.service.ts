@@ -6,6 +6,8 @@ import { db } from '../config/database.js';
 import { events, photos, Photo } from '../models/schema.js';
 import { logger } from '../utils/logger.js';
 import { photoUrls } from '../utils/photoAccess.js';
+import { planService } from './plan.service.js';
+import { quotaService } from './quota.service.js';
 
 export interface UploadResult {
   id?: number;
@@ -48,6 +50,8 @@ export class PhotoService {
     if (!event.isActive) {
       throw new Error('Este evento está inativo no momento e não aceita novos envios.');
     }
+
+    const organizationId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
 
     const results: UploadResult[] = [];
     let successfullyAddedCount = 0;
@@ -96,6 +100,8 @@ export class PhotoService {
         const storedFilename = `${uuidv4()}.jpg`;
         const mimeType = 'image/jpeg';
         const fileSize = processedBuffer.length;
+        const thumbnailSize = thumbnailBuffer.length;
+        const totalBytes = fileSize + thumbnailSize;
 
         // 4. Duplicate Detection via SHA-256 Hash
         const fileHash = crypto.createHash('sha256').update(processedBuffer).digest('hex');
@@ -136,25 +142,53 @@ export class PhotoService {
           continue;
         }
 
-        // 5. Store directly and exclusively in database
-        const [photoRecord] = await db
-          .insert(photos)
-          .values({
-            eventId,
-            originalFilename,
-            storedFilename,
-            storagePath: 'database',
-            storageProvider: 'database',
-            mimeType,
-            fileSize,
-            fileHash,
-            fileData: processedBuffer,
-            thumbnailData: thumbnailBuffer,
-            uploadStatus: 'success',
-            reviewStatus,
-            reviewReason,
-          })
-          .returning();
+        // 5. Reserve storage quota atomically before persisting
+        let reservedStorage = false;
+        if (organizationId) {
+          reservedStorage = await quotaService.reserveStorage(organizationId, eventId, totalBytes);
+          if (!reservedStorage) {
+            results.push({
+              originalFilename,
+              storedFilename: '',
+              storageProvider: 'database',
+              storagePath: '',
+              fileSize,
+              status: 'failed',
+              error: 'O álbum atingiu o limite de armazenamento do plano.',
+            });
+            continue;
+          }
+        }
+
+        // 6. Store directly and exclusively in database
+        let photoRecord: Photo;
+        try {
+          const [inserted] = await db
+            .insert(photos)
+            .values({
+              eventId,
+              originalFilename,
+              storedFilename,
+              storagePath: 'database',
+              storageProvider: 'database',
+              mimeType,
+              fileSize,
+              thumbnailSize,
+              fileHash,
+              fileData: processedBuffer,
+              thumbnailData: thumbnailBuffer,
+              uploadStatus: 'success',
+              reviewStatus,
+              reviewReason,
+            })
+            .returning();
+          photoRecord = inserted;
+        } catch (insertErr) {
+          if (reservedStorage && organizationId) {
+            await quotaService.releaseStorage(organizationId, eventId, totalBytes).catch(() => undefined);
+          }
+          throw insertErr;
+        }
 
         // photo_count only counts photos visible in the public gallery
         if (reviewStatus === 'approved') successfullyAddedCount++;

@@ -12,11 +12,14 @@ import { uploadMiddleware } from '../middleware/upload.js';
 import { galleryLimiter, uploadLimiter } from '../middleware/rateLimiter.js';
 import { messageWallService } from '../services/messageWall.service.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
-import { isSuperOrPlatformAdmin } from '../middleware/rbac.js';
+import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { logger } from '../utils/logger.js';
 import { moderateImage, ModerationResult } from '../services/moderation.service.js';
 import { isValidPhotoKey } from '../utils/photoAccess.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
+import { planService } from '../services/plan.service.js';
+import { quotaService } from '../services/quota.service.js';
+import { aiQuotaService, AI_QUOTA_EXCEEDED_REASON } from '../services/aiQuota.service.js';
 
 const router = Router();
 
@@ -59,17 +62,52 @@ router.post(
         return;
       }
 
+      const eventOrgId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+      if (eventOrgId) {
+        const storageCheck = await quotaService.hasStorageCapacity(eventOrgId, 1);
+        if (!storageCheck.allowed) {
+          res.status(413).json({
+            success: false,
+            code: 'STORAGE_QUOTA_EXCEEDED',
+            error: 'Este álbum atingiu o limite de armazenamento do plano. Avise o organizador.',
+          });
+          return;
+        }
+      }
+
+      // Check AI moderation quota before calling Sightengine:
+      // - If the plan has AI moderation disabled (free/personal), skip Sightengine without holding photos in pending.
+      // - If the plan has AI moderation enabled (company) but credits are exhausted, route safely to manual review.
+      const aiQuota = eventOrgId
+        ? await aiQuotaService.checkAvailability(eventOrgId)
+        : { enabled: true, allowed: true, used: 0, limit: 0, remaining: Number.MAX_SAFE_INTEGER };
+      let remainingAiCredits = aiQuota.remaining;
+
       // Automatic moderation (4 photos at a time): almost-certainly inappropriate photos are discarded,
       // photos flagged by the provider or that it could not check go to the owner's review queue
       const reviewReasons = new Map<Express.Multer.File, string>();
       const rejected: UploadResult[] = [];
       const accepted: Express.Multer.File[] = [];
       const verdicts = new Map<Express.Multer.File, ModerationResult>();
+      const aiSkippedFiles = new Set<Express.Multer.File>();
       const MODERATION_CONCURRENCY = 4;
 
-      for (let i = 0; i < files.length; i += MODERATION_CONCURRENCY) {
+      const filesToModerate: Express.Multer.File[] = [];
+      for (const file of files) {
+        if (!aiQuota.enabled) {
+          aiSkippedFiles.add(file);
+        } else if (!aiQuota.allowed || remainingAiCredits <= 0) {
+          aiSkippedFiles.add(file);
+          reviewReasons.set(file, aiQuota.reason ?? AI_QUOTA_EXCEEDED_REASON);
+        } else {
+          remainingAiCredits--;
+          filesToModerate.push(file);
+        }
+      }
+
+      for (let i = 0; i < filesToModerate.length; i += MODERATION_CONCURRENCY) {
         await Promise.all(
-          files.slice(i, i + MODERATION_CONCURRENCY).map(async (file) => {
+          filesToModerate.slice(i, i + MODERATION_CONCURRENCY).map(async (file) => {
             // Use file.buffer if available (memory storage), or read from disk
             const buffer =
               file.buffer && file.buffer.length > 0 ? file.buffer : file.path ? fs.readFileSync(file.path) : null;
@@ -79,6 +117,10 @@ router.post(
       }
 
       for (const file of files) {
+        if (aiSkippedFiles.has(file)) {
+          accepted.push(file);
+          continue;
+        }
         const modResult = verdicts.get(file);
         if (modResult?.outcome === 'rejected') {
           logger.warn(`[moderation] Photo "${file.originalname}" rejected automatically: ${modResult.reason}`);
@@ -91,6 +133,9 @@ router.post(
             status: 'failed',
             error: 'Esta foto foi recusada pela moderação automática por conter conteúdo impróprio.',
           });
+          if (eventOrgId) {
+            await aiQuotaService.consumeCredit(eventOrgId, event.id, null, 'rejected').catch(() => undefined);
+          }
           continue;
         }
         if (modResult?.outcome === 'flagged' || modResult?.outcome === 'failed') {
@@ -100,10 +145,22 @@ router.post(
         accepted.push(file);
       }
 
-      const results = [
-        ...(await photoService.processAndUpload(accepted, event.id, event.storageMode, reviewReasons)),
-        ...rejected,
-      ];
+      const processedResults = await photoService.processAndUpload(accepted, event.id, event.storageMode, reviewReasons);
+
+      // Charge 1 AI credit per accepted file that received a real Sightengine decision
+      if (eventOrgId) {
+        for (let idx = 0; idx < accepted.length; idx++) {
+          const modResult = verdicts.get(accepted[idx]);
+          if (modResult && (modResult.outcome === 'safe' || modResult.outcome === 'flagged')) {
+            const savedResult = processedResults[idx];
+            await aiQuotaService
+              .consumeCredit(eventOrgId, event.id, savedResult?.id ?? null, modResult.outcome)
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      const results = [...processedResults, ...rejected];
       const successCount = results.filter((r) => r.status === 'success').length;
       const duplicateCount = results.filter((r) => r.status === 'duplicate').length;
       const failCount = results.filter((r) => r.status === 'failed').length;
@@ -153,11 +210,18 @@ router.get('/events/:idOrUuid/photos', optionalAuth, async (req: Request, res: R
       return;
     }
 
-    // ?review=pending lists the photos waiting for approval — only the event owner or super admin may see them
+    // ?review=pending lists the photos waiting for approval — only event admins or super admin may see them
     const reviewStatus = req.query.review === 'pending' ? 'pending' : 'approved';
     const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
-    if (reviewStatus === 'pending' && event.userId !== req.user?.id && !isSuper) {
-      res.status(403).json({ success: false, error: 'Apenas o dono do evento pode ver fotos pendentes.' });
+    const canManage =
+      reviewStatus !== 'pending'
+        ? true
+        : Boolean(req.user) &&
+          (isSuper ||
+            event.userId === req.user!.id ||
+            (await canAdminEvent({ id: req.user!.id, role: req.user!.role, email: req.user!.email }, event.id)));
+    if (reviewStatus === 'pending' && !canManage) {
+      res.status(403).json({ success: false, error: 'Apenas o organizador do evento pode ver fotos pendentes.' });
       return;
     }
 
@@ -229,6 +293,8 @@ router.get('/events/:uuid/gallery', galleryLimiter, async (req: Request, res: Re
       uploaded_at: p.uploadedAt ? p.uploadedAt.toISOString() : new Date().toISOString(),
     }));
 
+    const eventCtx = await planService.getEventContext(event.id).catch(() => null);
+
     res.status(200).json({
       success: true,
       data: {
@@ -242,6 +308,8 @@ router.get('/events/:uuid/gallery', galleryLimiter, async (req: Request, res: Re
           isActive: event.isActive,
           photoCount: event.photoCount,
           enableMessageWall: event.enableMessageWall,
+          hideAds: Boolean(eventCtx?.plan.features.hideAds),
+          whiteLabel: Boolean(eventCtx?.plan.features.whiteLabel),
         },
         photos: formattedPhotos,
         messages,
@@ -322,14 +390,13 @@ async function resolvePhotoAccess(
   }
   if (!req.user) return null;
 
-  const [owner] = await db
-    .select({ userId: events.userId })
-    .from(events)
-    .where(eq(events.id, photo.eventId))
-    .limit(1);
+  const allowed = await canAdminEvent(
+    { id: req.user.id, role: req.user.role, email: req.user.email },
+    photo.eventId
+  );
 
-  // The owner always has access; never let shared caches keep these responses
-  return owner?.userId === req.user.id ? 'private, no-store' : null;
+  // Event admins always have access; never let shared caches keep these responses
+  return allowed ? 'private, no-store' : null;
 }
 
 /**
@@ -464,9 +531,8 @@ router.delete('/photos/:id', authenticateToken, async (req: Request, res: Respon
     }
 
     const userId = req.user!.id;
-    const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
 
-    // Join with events to ensure the authenticated user owns the event (or is super admin)
+    // Fetch photo + event, then verify admin access (owner, org admin, or super admin)
     const [result] = await db
       .select({
         photo: photos,
@@ -474,10 +540,14 @@ router.delete('/photos/:id', authenticateToken, async (req: Request, res: Respon
       })
       .from(photos)
       .innerJoin(events, eq(photos.eventId, events.id))
-      .where(isSuper ? eq(photos.id, photoId) : and(eq(photos.id, photoId), eq(events.userId, userId)))
+      .where(eq(photos.id, photoId))
       .limit(1);
 
-    if (!result) {
+    const allowed = result
+      ? await canAdminEvent({ id: userId, role: req.user?.role, email: req.user?.email }, result.event.id)
+      : false;
+
+    if (!result || !allowed) {
       res.status(404).json({
         success: false,
         error: 'Foto não encontrada ou você não tem permissão para excluí-la.',
@@ -492,6 +562,13 @@ router.delete('/photos/:id', authenticateToken, async (req: Request, res: Respon
 
     // Delete photo record from database
     await db.delete(photos).where(eq(photos.id, photoId));
+
+    // Release storage quota bytes
+    const orgId = result.event.organizationId ?? (await planService.resolveEventOrganizationId(result.event.id));
+    if (orgId) {
+      const freedBytes = (Number(result.photo.fileSize) || 0) + (Number(result.photo.thumbnailSize) || 0);
+      await quotaService.releaseStorage(orgId, result.event.id, freedBytes);
+    }
 
     // Decrement event photo_count (pending photos were never counted)
     if (result.photo.reviewStatus === 'approved') {
@@ -536,15 +613,18 @@ router.post('/photos/:id/approve', authenticateToken, async (req: Request, res: 
       return;
     }
 
-    const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
     const [result] = await db
       .select({ eventId: photos.eventId, eventTitle: events.title })
       .from(photos)
       .innerJoin(events, eq(photos.eventId, events.id))
-      .where(isSuper ? eq(photos.id, photoId) : and(eq(photos.id, photoId), eq(events.userId, req.user!.id)))
+      .where(eq(photos.id, photoId))
       .limit(1);
 
-    if (!result) {
+    const allowed = result
+      ? await canAdminEvent({ id: req.user!.id, role: req.user?.role, email: req.user?.email }, result.eventId)
+      : false;
+
+    if (!result || !allowed) {
       res.status(404).json({
         success: false,
         error: 'Foto não encontrada ou você não tem permissão para aprová-la.',
@@ -581,9 +661,11 @@ router.post('/photos/:id/approve', authenticateToken, async (req: Request, res: 
  */
 router.post('/events/:id/photos/approve', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
     const event = await eventService.getEventByIdOrUuid(req.params.id as string, req.user!.id, req.user?.role, req.user?.email);
-    if (!event || (event.userId !== req.user!.id && !isSuper)) {
+    const allowed = event
+      ? await canAdminEvent({ id: req.user!.id, role: req.user?.role, email: req.user?.email }, event.id)
+      : false;
+    if (!event || !allowed) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
     }

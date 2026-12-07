@@ -59,6 +59,7 @@ export class GalleryService {
         storageProvider: photos.storageProvider,
         mimeType: photos.mimeType,
         fileSize: photos.fileSize,
+        thumbnailSize: photos.thumbnailSize,
         fileHash: photos.fileHash,
         uploadedAt: photos.uploadedAt,
         uploadStatus: photos.uploadStatus,

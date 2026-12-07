@@ -4,6 +4,7 @@ import {
   text,
   varchar,
   integer,
+  bigint,
   boolean,
   timestamp,
   pgEnum,
@@ -14,6 +15,22 @@ import {
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 import type { QRCustomization } from '../utils/qrCustomization.js';
+
+export type AccountType = 'personal' | 'company';
+export type OrganizationMemberRole = 'owner' | 'admin' | 'operator';
+
+export interface PlanFeatures {
+  invitations: boolean;
+  checkin: boolean;
+  whatsappDispatch: boolean;
+  djPlaylist: boolean;
+  messageWall: boolean;
+  staffLinks: boolean;
+  reports: boolean;
+  aiModeration: boolean;
+  hideAds: boolean;
+  whiteLabel: boolean;
+}
 
 // Custom bytea column definition for binary storage in PostgreSQL
 export const bytea = customType<{ data: Buffer; driverData: Buffer }>({
@@ -48,6 +65,8 @@ export const users = pgTable(
     avatarMimeType: varchar('avatar_mime_type', { length: 50 }),
     passwordHash: text('password_hash'),
     role: varchar('role', { length: 50 }).default('user').notNull(),
+    accountType: varchar('account_type', { length: 20 }).default('personal').notNull(),
+    defaultOrganizationId: integer('default_organization_id'),
     // Bumped on every password change/reset: login tokens carrying an older value stop working
     tokenVersion: integer('token_version').default(0).notNull(),
     // Deactivated by a super admin: login is refused and existing sessions stop working
@@ -72,6 +91,7 @@ export const events = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    organizationId: integer('organization_id').references(() => organizations.id, { onDelete: 'set null' }),
     title: varchar('title', { length: 255 }).notNull(),
     description: text('description'),
     category: varchar('category', { length: 100 }),
@@ -97,12 +117,15 @@ export const events = pgTable(
     // Owner's QR code / table card design (null until saved for the first time)
     qrCustomization: jsonb('qr_customization').$type<QRCustomization>(),
     photoCount: integer('photo_count').default(0).notNull(),
+    storageBytesUsed: bigint('storage_bytes_used', { mode: 'number' }).default(0).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('events_uuid_idx').on(table.uuid),
     index('events_user_id_idx').on(table.userId),
+    index('events_organization_id_idx').on(table.organizationId),
     index('events_is_active_idx').on(table.isActive),
   ]
 );
@@ -121,6 +144,7 @@ export const photos = pgTable(
     storageProvider: storageProviderEnum('storage_provider').notNull(),
     mimeType: varchar('mime_type', { length: 100 }).notNull(),
     fileSize: integer('file_size').notNull(),
+    thumbnailSize: integer('thumbnail_size').default(0).notNull(),
     fileHash: varchar('file_hash', { length: 64 }),
     fileData: bytea('file_data'),
     thumbnailData: bytea('thumbnail_data'),
@@ -561,9 +585,151 @@ export const passwordResetTokensRelations = relations(passwordResetTokens, ({ on
   }),
 }));
 
+// Plans table — defines commercial tiers (personal vs event company), storage & AI quotas
+export const plans = pgTable('plans', {
+  id: serial('id').primaryKey(),
+  slug: varchar('slug', { length: 50 }).notNull().unique(),
+  name: varchar('name', { length: 120 }).notNull(),
+  description: text('description'),
+  segment: varchar('segment', { length: 20 }).notNull(),
+  priceCents: integer('price_cents').default(0).notNull(),
+  billingInterval: varchar('billing_interval', { length: 20 }).default('monthly').notNull(),
+  storageLimitBytes: bigint('storage_limit_bytes', { mode: 'number' }).notNull(),
+  aiCreditsMonthly: integer('ai_credits_monthly').default(0).notNull(),
+  maxActiveEvents: integer('max_active_events'),
+  maxMembers: integer('max_members').default(1),
+  retentionDays: integer('retention_days'),
+  features: jsonb('features').$type<PlanFeatures>().notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+// Organizations / Workspaces — personal (1 member) or event company (multi-member)
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 255 }).notNull(),
+    slug: varchar('slug', { length: 120 }).notNull().unique(),
+    type: varchar('type', { length: 20 }).default('personal').notNull(),
+    ownerUserId: integer('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    document: varchar('document', { length: 32 }),
+    logoUrl: text('logo_url'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('organizations_owner_user_id_idx').on(table.ownerUserId),
+    index('organizations_type_idx').on(table.type),
+  ]
+);
+
+// Organization Members — team roles inside an event company workspace
+export const organizationMembers = pgTable(
+  'organization_members',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: varchar('role', { length: 30 }).default('owner').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('org_members_org_user_idx').on(table.organizationId, table.userId),
+    index('org_members_user_id_idx').on(table.userId),
+  ]
+);
+
+// Subscriptions — links an organization to its active plan and optional add-on quotas
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => plans.id),
+    status: varchar('status', { length: 30 }).default('active').notNull(),
+    currentPeriodStart: timestamp('current_period_start', { withTimezone: true }).defaultNow().notNull(),
+    currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+    extraStorageBytes: bigint('extra_storage_bytes', { mode: 'number' }).default(0).notNull(),
+    extraAiCredits: integer('extra_ai_credits').default(0).notNull(),
+    externalCustomerId: varchar('external_customer_id', { length: 255 }),
+    externalSubscriptionId: varchar('external_subscription_id', { length: 255 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('subscriptions_org_unique_idx').on(table.organizationId),
+    index('subscriptions_plan_id_idx').on(table.planId),
+  ]
+);
+
+// Organization Usage — real-time tracked storage, active events, and AI credits in current cycle
+export const organizationUsage = pgTable('organization_usage', {
+  organizationId: integer('organization_id')
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: 'cascade' }),
+  storageBytesUsed: bigint('storage_bytes_used', { mode: 'number' }).default(0).notNull(),
+  activeEventsCount: integer('active_events_count').default(0).notNull(),
+  aiPeriodStart: timestamp('ai_period_start', { withTimezone: true }).defaultNow().notNull(),
+  aiCreditsUsed: integer('ai_credits_used').default(0).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+// AI Usage Logs — audit trail of AI moderation operations charged against plan quota
+export const aiUsageLogs = pgTable(
+  'ai_usage_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    eventId: integer('event_id').references(() => events.id, { onDelete: 'set null' }),
+    photoId: integer('photo_id').references(() => photos.id, { onDelete: 'set null' }),
+    provider: varchar('provider', { length: 50 }).default('sightengine').notNull(),
+    operation: varchar('operation', { length: 50 }).default('moderation').notNull(),
+    creditsCharged: integer('credits_charged').default(1).notNull(),
+    outcome: varchar('outcome', { length: 30 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('ai_usage_logs_org_created_idx').on(table.organizationId, table.createdAt),
+    index('ai_usage_logs_event_id_idx').on(table.eventId),
+  ]
+);
+
 // Inferred Types
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
+
+export type Plan = typeof plans.$inferSelect;
+export type NewPlan = typeof plans.$inferInsert;
+
+export type Organization = typeof organizations.$inferSelect;
+export type NewOrganization = typeof organizations.$inferInsert;
+
+export type OrganizationMember = typeof organizationMembers.$inferSelect;
+export type NewOrganizationMember = typeof organizationMembers.$inferInsert;
+
+export type Subscription = typeof subscriptions.$inferSelect;
+export type NewSubscription = typeof subscriptions.$inferInsert;
+
+export type OrganizationUsage = typeof organizationUsage.$inferSelect;
+export type NewOrganizationUsage = typeof organizationUsage.$inferInsert;
+
+export type AiUsageLog = typeof aiUsageLogs.$inferSelect;
+export type NewAiUsageLog = typeof aiUsageLogs.$inferInsert;
 
 export type Event = typeof events.$inferSelect;
 export type NewEvent = typeof events.$inferInsert;

@@ -87,6 +87,7 @@ export function errorHandler(
   res.status(statusCode).json({
     success: false,
     error: message,
+    ...(err.code && { code: err.code }),
     ...(env.NODE_ENV !== 'production' && { details: err.message }),
   });
 }

@@ -4,6 +4,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import {
   requireEventAdmin,
   requireEventReader,
+  requireEventFeature,
   canAdminEvent,
 } from '../middleware/rbac.js';
 import { guestService } from '../services/guest.service.js';
@@ -126,6 +127,7 @@ router.post(
   '/events/:id/cover',
   authenticateToken,
   requireEventAdmin,
+  requireEventFeature('invitations'),
   uploadCover.fields([
     { name: 'coverFile', maxCount: 1 },
     { name: 'bgFile', maxCount: 1 },
@@ -197,7 +199,7 @@ router.post(
  * POST /api/events/:id/guests
  * Registers an individual guest.
  */
-router.post('/events/:id/guests', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/guests', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const guest = await guestService.createGuest(eventId, req.user!.id, req.body, getIp(req));
@@ -220,6 +222,7 @@ router.post(
   '/events/:id/guests/import',
   authenticateToken,
   requireEventAdmin,
+  requireEventFeature('invitations'),
   uploadDoc.single('file'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -252,7 +255,7 @@ router.post(
  * GET /api/events/:id/guests
  * Lists guests with filters, search, and pagination.
  */
-router.get('/events/:id/guests', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/guests', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const search = req.query.search as string;
@@ -312,7 +315,7 @@ router.put('/guests/:id', authenticateToken, async (req: Request, res: Response,
  * DELETE /api/events/:id/guests/:guestId
  * Deletes a guest.
  */
-router.delete('/events/:id/guests/:guestId', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/events/:id/guests/:guestId', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const guestId = parseId(req.params.guestId);
     if (guestId === null) {
@@ -339,7 +342,7 @@ router.delete('/events/:id/guests/:guestId', authenticateToken, requireEventAdmi
  * POST /api/events/:id/invitations
  * Generates an invitation for a specific guest or bulk for all guests.
  */
-router.post('/events/:id/invitations', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/invitations', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const { guestId, bulk } = req.body;
@@ -377,7 +380,7 @@ router.post('/events/:id/invitations', authenticateToken, requireEventAdmin, asy
  * GET /api/events/:id/invitations
  * Lists all invitations for an event.
  */
-router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
 
@@ -571,7 +574,7 @@ router.get('/invitations/public/:token', async (req: Request, res: Response, nex
  * GET /api/events/:id/deliveries/config
  * Returns delivery providers status (SMTP and WhatsApp Cloud API).
  */
-router.get('/events/:id/deliveries/config', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/deliveries/config', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const config = deliveryService.getDeliveryConfig();
     res.status(200).json({
@@ -627,7 +630,7 @@ router.post('/invitations/:id/mark-sent', authenticateToken, async (req: Request
  * POST /api/events/:id/deliveries/email
  * Dispatches invitation emails individually or in batch.
  */
-router.post('/events/:id/deliveries/email', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/deliveries/email', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const { invitationIds, attachPdf } = req.body ?? {};
@@ -664,7 +667,7 @@ router.post('/events/:id/deliveries/email', authenticateToken, requireEventAdmin
  * POST /api/events/:id/deliveries/whatsapp
  * Dispatches invitation WhatsApp messages individually or in batch.
  */
-router.post('/events/:id/deliveries/whatsapp', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/deliveries/whatsapp', authenticateToken, requireEventAdmin, requireEventFeature('whatsappDispatch'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const { invitationIds } = req.body ?? {};
@@ -705,7 +708,7 @@ router.post('/events/:id/deliveries/whatsapp', authenticateToken, requireEventAd
  * POST /api/events/:id/readers
  * Adds an authorized reader to an event.
  */
-router.post('/events/:id/readers', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/events/:id/readers', authenticateToken, requireEventAdmin, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const { userEmail, userId } = req.body;
@@ -745,7 +748,7 @@ router.post('/events/:id/readers', authenticateToken, requireEventAdmin, async (
  * DELETE /api/events/:id/readers/:userId
  * Deauthorizes a reader from an event.
  */
-router.delete('/events/:id/readers/:userId', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/events/:id/readers/:userId', authenticateToken, requireEventAdmin, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const readerUserId = parseId(req.params.userId);
@@ -769,7 +772,7 @@ router.delete('/events/:id/readers/:userId', authenticateToken, requireEventAdmi
  * GET /api/events/:id/readers
  * Lists authorized readers for an event.
  */
-router.get('/events/:id/readers', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/readers', authenticateToken, requireEventAdmin, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const list = await checkinService.listReaders(eventId);
@@ -791,7 +794,7 @@ router.get('/events/:id/readers', authenticateToken, requireEventAdmin, async (r
  * POST /api/checkin/validate
  * Validates a QR code and registers check-in atomically.
  */
-router.post('/checkin/validate', authenticateToken, requireEventReader, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/checkin/validate', authenticateToken, requireEventReader, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const { token, qrCode, deviceIdentifier } = req.body;
@@ -831,7 +834,7 @@ router.post('/checkin/validate', authenticateToken, requireEventReader, async (r
  * GET /api/events/:id/checkins
  * Lists entry check-in records for an event.
  */
-router.get('/events/:id/checkins', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/checkins', authenticateToken, requireEventAdmin, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
 
@@ -871,7 +874,7 @@ router.get('/events/:id/checkins', authenticateToken, requireEventAdmin, async (
  * GET /api/events/:id/dashboard
  * Real-time event indicators.
  */
-router.get('/events/:id/dashboard', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/dashboard', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const metrics = await reportService.getDashboardMetrics(eventId);
@@ -889,7 +892,7 @@ router.get('/events/:id/dashboard', authenticateToken, requireEventAdmin, async 
  * GET /api/events/:id/reports
  * Downloads report in XLSX or CSV.
  */
-router.get('/events/:id/reports', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/events/:id/reports', authenticateToken, requireEventAdmin, requireEventFeature('reports'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
     const type = (req.query.type as string) || 'guests';

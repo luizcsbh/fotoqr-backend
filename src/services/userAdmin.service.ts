@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
-import { and, desc, eq, ne, sql, SQL } from 'drizzle-orm';
+import { and, desc, eq, ne, sql, SQL, inArray } from 'drizzle-orm';
 import { db } from '../config/database.js';
-import { events, photos, users } from '../models/schema.js';
+import { events, photos, users, plans, subscriptions, organizationUsage, organizations, AccountType } from '../models/schema.js';
 import { effectiveRole, isSuperAdminEmail } from '../middleware/rbac.js';
 import { forgetTokenVersion } from '../middleware/auth.js';
 import { localStorageService } from './local.storage.service.js';
@@ -9,6 +9,7 @@ import { logger } from '../utils/logger.js';
 import { env } from '../config/env.js';
 import { isUniqueViolation } from '../utils/dbErrors.js';
 import { normalizeEmail, validateEmail, validateNewPasswordStrength } from './auth.service.js';
+import { planService } from './plan.service.js';
 
 /**
  * Roles a super admin can assign from the user management screen. Super admin is not one of them:
@@ -29,6 +30,15 @@ export interface ManagedUser {
   name: string;
   email: string;
   role: string;
+  accountType?: AccountType;
+  organizationId?: number | null;
+  planSlug?: string | null;
+  planName?: string | null;
+  subscriptionStatus?: string | null;
+  storageBytesUsed?: number;
+  storageLimitBytes?: number;
+  aiCreditsUsed?: number;
+  aiCreditsLimit?: number;
   isActive: boolean;
   createdAt: Date;
   eventCount: number;
@@ -61,6 +71,9 @@ export interface NewUserData {
   email: string;
   password: string;
   role?: string;
+  accountType?: AccountType;
+  companyName?: string;
+  planSlug?: string;
 }
 
 /** Lower-cased e-mails listed in SUPER_ADMIN_EMAIL */
@@ -82,20 +95,93 @@ function toManagedUser(row: {
   name: string;
   email: string;
   role: string;
+  accountType?: string;
+  defaultOrganizationId?: number | null;
   isActive: boolean;
   createdAt: Date;
   eventCount: number;
   photoCount: number;
   hasPassword: boolean;
+}, planMeta?: {
+  planSlug: string;
+  planName: string;
+  subscriptionStatus: string;
+  storageBytesUsed: number;
+  storageLimitBytes: number;
+  aiCreditsUsed: number;
+  aiCreditsLimit: number;
 }): ManagedUser {
   return {
-    ...row,
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    isActive: row.isActive,
+    createdAt: row.createdAt,
     hasPassword: Boolean(row.hasPassword),
     role: effectiveRole(row.role, row.email),
+    accountType: row.accountType === 'company' ? 'company' : 'personal',
+    organizationId: row.defaultOrganizationId ?? null,
+    ...(planMeta && {
+      planSlug: planMeta.planSlug,
+      planName: planMeta.planName,
+      subscriptionStatus: planMeta.subscriptionStatus,
+      storageBytesUsed: planMeta.storageBytesUsed,
+      storageLimitBytes: planMeta.storageLimitBytes,
+      aiCreditsUsed: planMeta.aiCreditsUsed,
+      aiCreditsLimit: planMeta.aiCreditsLimit,
+    }),
     eventCount: Number(row.eventCount) || 0,
     photoCount: Number(row.photoCount) || 0,
     isProtected: isSuperAdminEmail(row.email),
   };
+}
+
+async function loadPlanMetaByOrgIds(orgIds: number[]) {
+  const unique = Array.from(new Set(orgIds.filter((id) => Number.isInteger(id) && id > 0)));
+  const map = new Map<number, {
+    planSlug: string;
+    planName: string;
+    subscriptionStatus: string;
+    storageBytesUsed: number;
+    storageLimitBytes: number;
+    aiCreditsUsed: number;
+    aiCreditsLimit: number;
+  }>();
+  if (unique.length === 0) return map;
+
+  const rows = await db
+    .select({
+      organizationId: organizations.id,
+      planSlug: plans.slug,
+      planName: plans.name,
+      subscriptionStatus: subscriptions.status,
+      storageLimitBytes: plans.storageLimitBytes,
+      extraStorageBytes: subscriptions.extraStorageBytes,
+      aiCreditsMonthly: plans.aiCreditsMonthly,
+      extraAiCredits: subscriptions.extraAiCredits,
+      storageBytesUsed: organizationUsage.storageBytesUsed,
+      aiCreditsUsed: organizationUsage.aiCreditsUsed,
+    })
+    .from(organizations)
+    .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
+    .leftJoin(plans, eq(subscriptions.planId, plans.id))
+    .leftJoin(organizationUsage, eq(organizationUsage.organizationId, organizations.id))
+    .where(inArray(organizations.id, unique));
+
+  for (const r of rows) {
+    if (r.planSlug && r.planName) {
+      map.set(r.organizationId, {
+        planSlug: r.planSlug,
+        planName: r.planName,
+        subscriptionStatus: r.subscriptionStatus || 'active',
+        storageBytesUsed: Number(r.storageBytesUsed ?? 0),
+        storageLimitBytes: Number(r.storageLimitBytes ?? 0) + Number(r.extraStorageBytes ?? 0),
+        aiCreditsUsed: Number(r.aiCreditsUsed ?? 0),
+        aiCreditsLimit: Number(r.aiCreditsMonthly ?? 0) + Number(r.extraAiCredits ?? 0),
+      });
+    }
+  }
+  return map;
 }
 
 async function findUser(userId: number) {
@@ -180,6 +266,8 @@ export const userAdminService = {
         name: users.name,
         email: users.email,
         role: users.role,
+        accountType: users.accountType,
+        defaultOrganizationId: users.defaultOrganizationId,
         isActive: users.isActive,
         createdAt: users.createdAt,
         eventCount,
@@ -193,9 +281,14 @@ export const userAdminService = {
       .offset((page - 1) * limit);
 
     const [{ total }] = await db.select({ total: sql<number>`count(*)::int` }).from(users).where(where);
+    const planMetaMap = await loadPlanMetaByOrgIds(
+      rows.map((r) => r.defaultOrganizationId).filter((id): id is number => typeof id === 'number')
+    );
 
     return {
-      items: rows.map(toManagedUser),
+      items: rows.map((r) =>
+        toManagedUser(r, r.defaultOrganizationId ? planMetaMap.get(r.defaultOrganizationId) : undefined)
+      ),
       total,
       page,
       limit,
@@ -218,12 +311,20 @@ export const userAdminService = {
     await assertEmailAvailable(email);
 
     const passwordHash = await bcrypt.hash(data.password, 12);
+    const accountType: AccountType = data?.accountType === 'company' ? 'company' : 'personal';
     try {
       const [created] = await db
         .insert(users)
-        .values({ name, email, passwordHash, role })
+        .values({ name, email, passwordHash, role, accountType })
         .returning({ id: users.id });
-      logger.info(`Usuário ${created.id} (${email}, ${role}) criado pelo super admin ${actorId}`);
+      await planService.provisionWorkspaceForUser(
+        created.id,
+        name,
+        accountType,
+        data?.companyName,
+        data?.planSlug
+      );
+      logger.info(`Usuário ${created.id} (${email}, ${role}, ${accountType}) criado pelo super admin ${actorId}`);
       return this.getUser(created.id);
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -326,6 +427,8 @@ export const userAdminService = {
         name: users.name,
         email: users.email,
         role: users.role,
+        accountType: users.accountType,
+        defaultOrganizationId: users.defaultOrganizationId,
         isActive: users.isActive,
         createdAt: users.createdAt,
         eventCount,
@@ -336,7 +439,29 @@ export const userAdminService = {
       .where(eq(users.id, userId))
       .limit(1);
     if (!row) throw new UserAdminError('Usuário não encontrado.', 404);
-    return toManagedUser(row);
+    const planMetaMap = row.defaultOrganizationId
+      ? await loadPlanMetaByOrgIds([row.defaultOrganizationId])
+      : new Map();
+    return toManagedUser(row, row.defaultOrganizationId ? planMetaMap.get(row.defaultOrganizationId) : undefined);
+  },
+
+  async updateUserPlan(
+    actorId: number,
+    userId: number,
+    options: {
+      planSlug?: string;
+      status?: 'active' | 'past_due' | 'canceled' | 'trialing' | 'manual_grant';
+      extraStorageBytes?: number;
+      extraAiCredits?: number;
+      accountType?: AccountType;
+    }
+  ): Promise<ManagedUser> {
+    assertNotSelf(actorId, userId);
+    const target = await findUser(userId);
+    assertNotProtected(target);
+    const { organizationId } = await planService.ensureUserOrganization(userId);
+    await planService.updateOrganizationPlan(organizationId, options);
+    return this.getUser(userId);
   },
 
   /**

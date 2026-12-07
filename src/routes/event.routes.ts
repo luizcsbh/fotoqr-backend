@@ -1,8 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { eventService } from '../services/event.service.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
-import { isSuperOrPlatformAdmin } from '../middleware/rbac.js';
+import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
+import { planService } from '../services/plan.service.js';
 
 const router = Router();
 
@@ -70,12 +71,18 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
       return;
     }
 
+    const canManage = req.user
+      ? await canAdminEvent({ id: req.user.id, role: req.user.role, email: req.user.email }, event.id)
+      : false;
+    const eventCtx = await planService.getEventContext(event.id).catch(() => null);
+
     res.status(200).json({
       success: true,
       data: {
         id: event.id,
         uuid: event.uuid,
         userId: event.userId,
+        organizationId: event.organizationId,
         title: event.title,
         description: event.description,
         eventDate: event.eventDate,
@@ -88,8 +95,8 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         capacity: event.capacity,
         status: event.status,
         maxEntriesPerInvitation: event.maxEntriesPerInvitation,
-        // Images can be large data: URLs, so they are only sent to the owner (cover editor) or super admin
-        ...((req.user?.id === event.userId || isSuper) && {
+        // Images can be large data: URLs, so they are only sent to event admins or super admin
+        ...((canManage || isSuper) && {
           coverImage: event.coverImage,
           backgroundImage: event.backgroundImage,
         }),
@@ -100,6 +107,9 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         requirePhotoApproval: event.requirePhotoApproval,
         enableMessageWall: event.enableMessageWall,
         photoCount: event.photoCount,
+        storageBytesUsed: event.storageBytesUsed,
+        hideAds: Boolean(eventCtx?.plan.features.hideAds),
+        whiteLabel: Boolean(eventCtx?.plan.features.whiteLabel),
         publicUrl: event.publicUrl,
         qrCodeUrl: event.qrCodeUrl,
         createdAt: event.createdAt,
@@ -236,9 +246,8 @@ router.patch('/:id/dj-playlist', authenticateToken, async (req: Request, res: Re
 router.get('/:id/qr-customization', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = req.user!.id;
-    const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
     const event = await eventService.getEventByIdOrUuid(req.params.id as string, userId, req.user?.role, req.user?.email);
-    if (!event || (event.userId !== userId && !isSuper)) {
+    if (!event || !(await canAdminEvent({ id: userId, role: req.user?.role, email: req.user?.email }, event.id))) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
     }
@@ -256,9 +265,8 @@ router.get('/:id/qr-customization', authenticateToken, async (req: Request, res:
 router.put('/:id/qr-customization', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = req.user!.id;
-    const isSuper = isSuperOrPlatformAdmin(req.user?.role, req.user?.email);
     const event = await eventService.getEventByIdOrUuid(req.params.id as string, userId, req.user?.role, req.user?.email);
-    if (!event || (event.userId !== userId && !isSuper)) {
+    if (!event || !(await canAdminEvent({ id: userId, role: req.user?.role, email: req.user?.email }, event.id))) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
     }

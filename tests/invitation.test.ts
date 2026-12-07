@@ -36,6 +36,9 @@ vi.mock('../src/middleware/rbac.js', async (importOriginal) => {
       req.eventAccess = { eventId: 10, userId: 1, role: 'reader' };
       next();
     }),
+    requireEventFeature: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => {
+      next();
+    }),
     rbacService: {
       resolveEventId: vi.fn().mockResolvedValue(10),
       getEventAccess: vi.fn().mockResolvedValue({ role: 'admin', userId: 1 }),

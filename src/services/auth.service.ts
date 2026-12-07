@@ -4,7 +4,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import { db } from '../config/database.js';
-import { users, User, passwordResetTokens } from '../models/schema.js';
+import { users, User, passwordResetTokens, AccountType } from '../models/schema.js';
 import { env } from '../config/env.js';
 import { AuthUser } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
@@ -13,11 +13,15 @@ import { escapeHtml } from '../utils/html.js';
 import { isUniqueViolation } from '../utils/dbErrors.js';
 import { forgetTokenVersion } from '../middleware/auth.js';
 import { effectiveRole } from '../middleware/rbac.js';
+import { planService } from './plan.service.js';
 
 export interface PasswordRegistration {
   name: string;
   email: string;
   password: string;
+  accountType?: AccountType;
+  companyName?: string;
+  planSlug?: string;
 }
 
 export class AuthServiceError extends Error {
@@ -75,9 +79,27 @@ export async function registerWithPassword({
   name,
   email,
   password,
+  accountType,
+  companyName,
+  planSlug,
 }: PasswordRegistration): Promise<User> {
   const normalizedEmail = typeof email === 'string' ? normalizeEmail(email) : '';
   const normalizedName = typeof name === 'string' ? name.trim() : '';
+  let normalizedAccountType: AccountType = accountType === 'company' ? 'company' : 'personal';
+
+  if (accountType !== undefined && accountType !== 'personal' && accountType !== 'company') {
+    throw new AuthServiceError('Tipo de conta inválido. Escolha "personal" ou "company".', 400);
+  }
+
+  let validatedPlanSlug: string | undefined;
+  if (planSlug !== undefined && planSlug !== '') {
+    if (typeof planSlug !== 'string' || planSlug === 'company_enterprise') {
+      throw new AuthServiceError('Plano inválido para auto-cadastro.', 400);
+    }
+    const chosenPlan = await planService.getPlanBySlug(planSlug);
+    validatedPlanSlug = chosenPlan.slug;
+    normalizedAccountType = chosenPlan.segment === 'company' ? 'company' : 'personal';
+  }
 
   validateEmail(normalizedEmail);
   validateNewPasswordStrength(password);
@@ -106,9 +128,19 @@ export async function registerWithPassword({
         email: normalizedEmail,
         name: normalizedName,
         passwordHash,
+        accountType: normalizedAccountType,
       })
       .returning();
-    return user;
+
+    await planService.provisionWorkspaceForUser(
+      user.id,
+      user.name,
+      normalizedAccountType,
+      companyName,
+      validatedPlanSlug
+    );
+    const [freshUser] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
+    return freshUser ?? user;
   } catch (error) {
     if (isUniqueViolation(error)) {
       throw new AuthServiceError('Já existe uma conta com este e-mail.', 409);

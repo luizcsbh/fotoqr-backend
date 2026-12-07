@@ -1,14 +1,17 @@
 import { v4 as uuidv4 } from 'uuid';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, sql, inArray, or } from 'drizzle-orm';
 import { db } from '../config/database.js';
-import { events, photos, Event, NewEvent, Photo, users } from '../models/schema.js';
+import { events, photos, Event, Photo, users, organizationMembers } from '../models/schema.js';
 import { validateEventInput } from '../utils/validators.js';
 import { generateQRCode } from '../utils/qrcode.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import { localStorageService } from './local.storage.service.js';
 import { QRCustomization, sanitizeQRCustomization } from '../utils/qrCustomization.js';
-import { isSuperOrPlatformAdmin } from '../middleware/rbac.js';
+import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
+import { planService, PlanServiceError } from './plan.service.js';
+import { quotaService } from './quota.service.js';
+import { aiQuotaService } from './aiQuota.service.js';
 
 export interface CreateEventDTO {
   title: string;
@@ -46,6 +49,12 @@ export interface EventStats {
   storageMode: string;
   providersBreakdown: Record<string, number>;
   latestUpload: Date | null;
+  aiAnalysesCount?: number;
+  storageLimitBytes?: number;
+  orgStorageUsedBytes?: number;
+  aiCreditsUsed?: number;
+  aiCreditsLimit?: number;
+  hideAds?: boolean;
 }
 
 export class EventService {
@@ -58,6 +67,19 @@ export class EventService {
       throw new Error(validation.errors.join(' '));
     }
 
+    const { organizationId } = await planService.ensureUserOrganization(userId);
+    await quotaService.assertCanActivateEvent(organizationId);
+    const ctx = await planService.getOrganizationContext(organizationId);
+
+    const wantsDj = Boolean(data.enableDjPlaylist ?? data.enable_dj_playlist ?? false);
+    if (wantsDj && !ctx.plan.features.djPlaylist) {
+      throw new PlanServiceError(
+        `A playlist de DJ não está incluída no plano ${ctx.plan.name}. Faça upgrade para ativar.`,
+        403,
+        'FEATURE_NOT_IN_PLAN'
+      );
+    }
+
     const uuid = uuidv4();
     const storageMode = 'fallback';
 
@@ -67,28 +89,39 @@ export class EventService {
     const endDate = rawEnd ? new Date(rawEnd) : null;
     const eventDate = startDate || (data.eventDate ? new Date(data.eventDate) : null);
 
+    let expiresAt: Date | null = null;
+    if (ctx.plan.retentionDays) {
+      const anchor = endDate || startDate || eventDate || new Date();
+      expiresAt = new Date(anchor.getTime() + ctx.plan.retentionDays * 24 * 60 * 60 * 1000);
+    }
+
     const [newEvent] = await db
       .insert(events)
       .values({
         uuid,
         userId,
+        organizationId,
         title: data.title.trim(),
         description: data.description ? data.description.trim() : null,
         eventDate,
         startDate,
         endDate,
+        expiresAt,
         storageMode,
         isActive: true,
-        enableDjPlaylist: Boolean(data.enableDjPlaylist ?? data.enable_dj_playlist ?? false),
+        enableDjPlaylist: wantsDj,
         requirePhotoApproval: Boolean(data.requirePhotoApproval ?? data.require_photo_approval ?? false),
         photoCount: 0,
+        storageBytesUsed: 0,
       })
       .returning();
+
+    await quotaService.recalculateUsage(organizationId);
 
     const publicUrl = `${env.FRONTEND_URL}/e/${uuid}`;
     const qrCodeUrl = await generateQRCode(publicUrl);
 
-    logger.info(`Novo evento criado: "${newEvent.title}" (UUID: ${uuid}) pelo usuário ID ${userId}`);
+    logger.info(`Novo evento criado: "${newEvent.title}" (UUID: ${uuid}) pelo usuário ID ${userId} (org ${organizationId})`);
 
     return {
       ...newEvent,
@@ -122,7 +155,8 @@ export class EventService {
       throw new Error('Evento não encontrado.');
     }
 
-    if (event.userId !== userId && !isSuper) {
+    const canManage = await canAdminEvent({ id: userId, role, email }, event.id);
+    if (!canManage) {
       throw new Error('Você não possui permissão para editar este evento.');
     }
 
@@ -215,18 +249,21 @@ export class EventService {
       return this.getEventByUuid(trimmed);
     }
 
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const whereCondition = (userId && !isSuper)
-      ? and(eq(events.id, Number(trimmed)), eq(events.userId, userId))
-      : eq(events.id, Number(trimmed));
-
+    const numericId = Number(trimmed);
     const [event] = await db
       .select()
       .from(events)
-      .where(whereCondition)
+      .where(eq(events.id, numericId))
       .limit(1);
 
-    return event ? this.withQRCode(event) : null;
+    if (!event) return null;
+
+    if (userId) {
+      const allowed = await canAdminEvent({ id: userId, role, email }, event.id);
+      if (!allowed) return null;
+    }
+
+    return this.withQRCode(event);
   }
 
   /**
@@ -253,6 +290,21 @@ export class EventService {
    */
   async getUserEvents(userId: number, role?: string, email?: string): Promise<EventWithQR[]> {
     const isSuper = isSuperOrPlatformAdmin(role, email);
+
+    let memberOrgIds: number[] = [];
+    if (!isSuper) {
+      const memberships = await db
+        .select({ organizationId: organizationMembers.organizationId })
+        .from(organizationMembers)
+        .where(eq(organizationMembers.userId, userId));
+      memberOrgIds = memberships.map((m) => m.organizationId);
+    }
+
+    const nonSuperFilter =
+      memberOrgIds.length > 0
+        ? or(eq(events.userId, userId), inArray(events.organizationId, memberOrgIds))
+        : eq(events.userId, userId);
+
     const userEvents = await (isSuper
       ? db
           .select({
@@ -270,7 +322,7 @@ export class EventService {
             ownerEmail: sql<string | null>`NULL`,
           })
           .from(events)
-          .where(eq(events.userId, userId))
+          .where(nonSuperFilter)
           .orderBy(desc(events.createdAt)));
 
     const eventsWithQR = await Promise.all(
@@ -297,25 +349,33 @@ export class EventService {
    * Toggles the active status of an event (enabling or pausing photo uploads).
    */
   async toggleEventActive(eventId: number, userId: number, role?: string, email?: string): Promise<Event> {
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const [event] = await db
-      .select()
-      .from(events)
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
-      .limit(1);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    const [event] = allowed
+      ? await db.select().from(events).where(eq(events.id, eventId)).limit(1)
+      : [];
 
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
     }
 
+    const nextActive = !event.isActive;
+    const orgId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+    if (nextActive && orgId) {
+      await quotaService.assertCanActivateEvent(orgId);
+    }
+
     const [updatedEvent] = await db
       .update(events)
       .set({
-        isActive: !event.isActive,
+        isActive: nextActive,
         updatedAt: new Date(),
       })
       .where(eq(events.id, eventId))
       .returning();
+
+    if (orgId) {
+      await quotaService.recalculateUsage(orgId);
+    }
 
     logger.info(`Status do evento ${eventId} alterado para isActive=${updatedEvent.isActive}`);
     return updatedEvent;
@@ -325,21 +385,31 @@ export class EventService {
    * Turns the guests' DJ song request playlist on or off (toggles when `enabled` is omitted).
    */
   async setDjPlaylistEnabled(eventId: number, userId: number, enabled?: boolean, role?: string, email?: string): Promise<Event> {
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const [event] = await db
-      .select()
-      .from(events)
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
-      .limit(1);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    const [event] = allowed
+      ? await db.select().from(events).where(eq(events.id, eventId)).limit(1)
+      : [];
 
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
     }
 
+    const nextEnabled = enabled ?? !event.enableDjPlaylist;
+    if (nextEnabled && !isSuperOrPlatformAdmin(role, email)) {
+      const ctx = await planService.getEventContext(event.id);
+      if (ctx && !ctx.plan.features.djPlaylist) {
+        throw new PlanServiceError(
+          `A playlist de DJ não está incluída no plano ${ctx.plan.name}. Faça upgrade para ativar.`,
+          403,
+          'FEATURE_NOT_IN_PLAN'
+        );
+      }
+    }
+
     const [updatedEvent] = await db
       .update(events)
       .set({
-        enableDjPlaylist: enabled ?? !event.enableDjPlaylist,
+        enableDjPlaylist: nextEnabled,
         updatedAt: new Date(),
       })
       .where(eq(events.id, eventId))
@@ -354,12 +424,10 @@ export class EventService {
    * Photos already waiting stay pending until the owner approves or deletes them.
    */
   async setPhotoApprovalRequired(eventId: number, userId: number, enabled?: boolean, role?: string, email?: string): Promise<Event> {
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const [event] = await db
-      .select()
-      .from(events)
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
-      .limit(1);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    const [event] = allowed
+      ? await db.select().from(events).where(eq(events.id, eventId)).limit(1)
+      : [];
 
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
@@ -383,12 +451,15 @@ export class EventService {
    */
   async saveQRCustomization(eventId: number, userId: number, input: unknown, role?: string, email?: string): Promise<QRCustomization> {
     const qrCustomization = sanitizeQRCustomization(input);
-    const isSuper = isSuperOrPlatformAdmin(role, email);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    if (!allowed) {
+      throw new Error('Evento não encontrado ou acesso não autorizado.');
+    }
 
     const [updatedEvent] = await db
       .update(events)
       .set({ qrCustomization, updatedAt: new Date() })
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
+      .where(eq(events.id, eventId))
       .returning({ qrCustomization: events.qrCustomization });
 
     if (!updatedEvent) {
@@ -398,9 +469,6 @@ export class EventService {
   }
 
   /**
-   * Deletes an event and its associated photos.
-   */
-  /**
    * Deletes an event together with every photo uploaded to it (database rows and stored files).
    */
   async deleteEvent(
@@ -409,12 +477,10 @@ export class EventService {
     role?: string,
     email?: string
   ): Promise<{ event: Event; photosDeleted: number }> {
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const [event] = await db
-      .select()
-      .from(events)
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
-      .limit(1);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    const [event] = allowed
+      ? await db.select().from(events).where(eq(events.id, eventId)).limit(1)
+      : [];
 
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
@@ -426,10 +492,27 @@ export class EventService {
       const removed = await tx
         .delete(photos)
         .where(eq(photos.eventId, eventId))
-        .returning({ storageProvider: photos.storageProvider, storagePath: photos.storagePath });
+        .returning({
+          storageProvider: photos.storageProvider,
+          storagePath: photos.storagePath,
+          fileSize: photos.fileSize,
+          thumbnailSize: photos.thumbnailSize,
+        });
       await tx.delete(events).where(eq(events.id, eventId));
       return removed;
     });
+
+    const orgId = event.organizationId;
+    if (orgId) {
+      const freedBytes = deletedPhotos.reduce(
+        (sum, p) => sum + (Number(p.fileSize) || 0) + (Number(p.thumbnailSize) || 0),
+        0
+      );
+      if (freedBytes > 0) {
+        await quotaService.releaseStorage(orgId, null, freedBytes);
+      }
+      await quotaService.recalculateUsage(orgId);
+    }
 
     // Files kept outside the database (local disk) go after the commit; a leftover file is harmless,
     // a photo row without its event is not
@@ -450,12 +533,10 @@ export class EventService {
    * Computes statistics for a given event.
    */
   async getEventStats(eventId: number, userId: number, role?: string, email?: string): Promise<EventStats> {
-    const isSuper = isSuperOrPlatformAdmin(role, email);
-    const [event] = await db
-      .select()
-      .from(events)
-      .where(isSuper ? eq(events.id, eventId) : and(eq(events.id, eventId), eq(events.userId, userId)))
-      .limit(1);
+    const allowed = await canAdminEvent({ id: userId, role, email }, eventId);
+    const [event] = allowed
+      ? await db.select().from(events).where(eq(events.id, eventId)).limit(1)
+      : [];
 
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
@@ -465,7 +546,7 @@ export class EventService {
     const [aggregate] = await db
       .select({
         totalPhotos: sql<number>`count(*)::int`,
-        totalBytes: sql<number>`coalesce(sum(${photos.fileSize}), 0)::bigint`,
+        totalBytes: sql<number>`coalesce(sum(${photos.fileSize} + coalesce(${photos.thumbnailSize}, 0)), 0)::bigint`,
         latestUpload: sql<Date | null>`max(${photos.uploadedAt})`,
       })
       .from(photos)
@@ -497,6 +578,11 @@ export class EventService {
       providersBreakdown[row.provider] = row.count;
     }
 
+    const [eventCtx, aiAnalysesCount] = await Promise.all([
+      planService.getEventContext(event.id).catch(() => null),
+      aiQuotaService.getEventAiUsageCount(event.id).catch(() => 0),
+    ]);
+
     return {
       eventId: event.id,
       title: event.title,
@@ -508,6 +594,14 @@ export class EventService {
       storageMode: event.storageMode,
       providersBreakdown,
       latestUpload: aggregate?.latestUpload || null,
+      aiAnalysesCount,
+      ...(eventCtx && {
+        storageLimitBytes: eventCtx.usage.storageLimitBytes,
+        orgStorageUsedBytes: eventCtx.usage.storageBytesUsed,
+        aiCreditsUsed: eventCtx.usage.aiCreditsUsed,
+        aiCreditsLimit: eventCtx.usage.aiCreditsLimit,
+        hideAds: eventCtx.plan.features.hideAds,
+      }),
     };
   }
 }

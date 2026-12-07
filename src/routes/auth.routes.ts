@@ -19,6 +19,7 @@ import { authLimiter, registerLimiter } from '../middleware/rateLimiter.js';
 import { User } from '../models/schema.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { planService } from '../services/plan.service.js';
 
 const router = Router();
 const avatarUpload = multer({
@@ -43,12 +44,38 @@ function setAuthCookie(res: Response, token: string): void {
   });
 }
 
+async function serializeUserWithPlan(user: User) {
+  let accountContext = null;
+  try {
+    accountContext = await planService.getAccountContextForUser(user.id);
+  } catch (err) {
+    logger.warn('Não foi possível carregar contexto de plano do usuário:', err);
+  }
+
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: effectiveRole(user.role, user.email),
+    accountType: accountContext?.accountType ?? (user.accountType === 'company' ? 'company' : 'personal'),
+    avatarUrl: user.avatarUrl,
+    createdAt: user.createdAt,
+    ...(accountContext && {
+      organization: accountContext.organization,
+      plan: accountContext.plan,
+      subscription: accountContext.subscription,
+      usage: accountContext.usage,
+    }),
+  };
+}
+
 function serializeUser(user: User) {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     role: effectiveRole(user.role, user.email),
+    accountType: user.accountType === 'company' ? 'company' : 'personal',
     avatarUrl: user.avatarUrl,
     createdAt: user.createdAt,
   };
@@ -56,8 +83,8 @@ function serializeUser(user: User) {
 
 router.post('/register', registerLimiter, authLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { name, email, password } = req.body ?? {};
-    const user = await registerWithPassword({ name, email, password });
+    const { name, email, password, accountType, companyName, planSlug } = req.body ?? {};
+    const user = await registerWithPassword({ name, email, password, accountType, companyName, planSlug });
     setAuthCookie(res, generateJWT(user));
     await recordAudit({
       actor: { id: user.id, email: user.email, name: user.name },
@@ -65,9 +92,9 @@ router.post('/register', registerLimiter, authLimiter, async (req: Request, res:
       action: 'USER_REGISTER',
       entityType: 'user',
       entityId: user.id,
-      description: 'Nova conta criada',
+      description: `Nova conta criada (${user.accountType === 'company' ? 'Empresa de Eventos' : 'Uso Pessoal'})`,
     });
-    res.status(201).json({ success: true, user: serializeUser(user) });
+    res.status(201).json({ success: true, user: await serializeUserWithPlan(user) });
   } catch (error) {
     next(error);
   }
@@ -86,7 +113,7 @@ router.post('/login', authLimiter, async (req: Request, res: Response, next: Nex
       entityId: user.id,
       description: 'Login realizado',
     });
-    res.status(200).json({ success: true, user: serializeUser(user) });
+    res.status(200).json({ success: true, user: await serializeUserWithPlan(user) });
   } catch (error) {
     if (error instanceof AuthServiceError && (error.statusCode === 401 || error.statusCode === 403)) {
       const attempted = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 255) : null;
@@ -104,12 +131,39 @@ router.post('/login', authLimiter, async (req: Request, res: Response, next: Nex
 
 /**
  * GET /api/auth/me
- * Retrieves the currently authenticated user's profile.
+ * Retrieves the currently authenticated user's profile and active plan/quota context.
  */
-router.get('/me', optionalAuth, (req: Request, res: Response) => {
+router.get('/me', optionalAuth, async (req: Request, res: Response) => {
+  if (!req.user) {
+    res.status(200).json({ success: true, user: null });
+    return;
+  }
+
+  // Staff exclusive-link sessions do not carry a full user workspace
+  if (req.user.scope) {
+    res.status(200).json({ success: true, user: req.user });
+    return;
+  }
+
+  let accountContext = null;
+  try {
+    accountContext = await planService.getAccountContextForUser(req.user.id);
+  } catch {
+    // Non-fatal in test mocks where synthetic user ids are not in the database
+  }
+
   res.status(200).json({
     success: true,
-    user: req.user ?? null,
+    user: {
+      ...req.user,
+      ...(accountContext && {
+        accountType: accountContext.accountType,
+        organization: accountContext.organization,
+        plan: accountContext.plan,
+        subscription: accountContext.subscription,
+        usage: accountContext.usage,
+      }),
+    },
   });
 });
 

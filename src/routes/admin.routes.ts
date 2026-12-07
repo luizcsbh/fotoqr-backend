@@ -3,6 +3,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requirePlatformAdmin } from '../middleware/rbac.js';
 import { auditContext, listAuditLogs, recordAudit } from '../services/audit.service.js';
 import { userAdminService } from '../services/userAdmin.service.js';
+import { planService } from '../services/plan.service.js';
 
 /**
  * Super admin console: platform audit trail and user management.
@@ -78,17 +79,78 @@ router.get('/users', async (req: Request, res: Response, next: NextFunction) => 
  */
 router.post('/users', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { name, email, password, role } = req.body ?? {};
-    const user = await userAdminService.createUser(req.user!.id, { name, email, password, role });
+    const { name, email, password, role, accountType, companyName, planSlug } = req.body ?? {};
+    const user = await userAdminService.createUser(req.user!.id, {
+      name,
+      email,
+      password,
+      role,
+      ...(accountType !== undefined && { accountType }),
+      ...(companyName !== undefined && { companyName }),
+      ...(planSlug !== undefined && { planSlug }),
+    });
     await recordAudit({
       ...auditContext(req),
       action: 'USER_CREATE',
       entityType: 'user',
       entityId: user.id,
       description: `Conta de ${user.email} criada com o perfil ${ROLE_LABELS[user.role] ?? user.role}`,
-      metadata: { targetEmail: user.email, targetName: user.name, role: user.role },
+      metadata: { targetEmail: user.email, targetName: user.name, role: user.role, accountType: user.accountType },
     });
     res.status(201).json({ success: true, message: 'Usuário criado com sucesso.', data: user });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/admin/plans
+ * Lists all plans (including inactive ones) for super admin assignment.
+ */
+router.get('/plans', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const list = await planService.listPublicPlans();
+    res.status(200).json({ success: true, data: list });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * PATCH /api/admin/users/:id/plan
+ * Body: { planSlug?, status?, extraStorageBytes?, extraAiCredits?, accountType? }
+ */
+router.patch('/users/:id/plan', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = toInt(req.params.id);
+    if (!userId) {
+      res.status(400).json({ success: false, error: 'ID de usuário inválido.' });
+      return;
+    }
+
+    const { planSlug, status, extraStorageBytes, extraAiCredits, accountType } = req.body ?? {};
+    const updated = await userAdminService.updateUserPlan(req.user!.id, userId, {
+      planSlug,
+      status,
+      extraStorageBytes: extraStorageBytes !== undefined ? Number(extraStorageBytes) : undefined,
+      extraAiCredits: extraAiCredits !== undefined ? Number(extraAiCredits) : undefined,
+      accountType,
+    });
+
+    await recordAudit({
+      ...auditContext(req),
+      action: 'USER_UPDATE',
+      entityType: 'user',
+      entityId: updated.id,
+      description: `Plano e cotas de ${updated.email} atualizados para ${updated.planName ?? planSlug ?? '-'}`,
+      metadata: { targetEmail: updated.email, planSlug, status, extraStorageBytes, extraAiCredits, accountType },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Plano e cotas atualizados com sucesso.',
+      data: updated,
+    });
   } catch (error) {
     next(error);
   }

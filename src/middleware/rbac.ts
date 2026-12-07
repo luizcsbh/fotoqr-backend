@@ -1,8 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../config/database.js';
-import { events, eventUsers, eventReaders } from '../models/schema.js';
+import { events, eventUsers, eventReaders, organizationMembers, PlanFeatures } from '../models/schema.js';
 import { eq, and } from 'drizzle-orm';
 import { env } from '../config/env.js';
+import { planService } from '../services/plan.service.js';
 
 export interface EventAccessContext {
   eventId: number;
@@ -52,7 +53,7 @@ export const rbacService = {
    */
   async getEventAccess(userId: number, eventId: number): Promise<EventAccessContext> {
     const [event] = await db
-      .select({ id: events.id, userId: events.userId })
+      .select({ id: events.id, userId: events.userId, organizationId: events.organizationId })
       .from(events)
       .where(eq(events.id, eventId))
       .limit(1);
@@ -68,6 +69,21 @@ export const rbacService = {
 
     const isOwner = event.userId === userId;
 
+    let orgMemberRole: string | null = null;
+    if (event.organizationId) {
+      const [orgMember] = await db
+        .select({ role: organizationMembers.role })
+        .from(organizationMembers)
+        .where(
+          and(
+            eq(organizationMembers.organizationId, event.organizationId),
+            eq(organizationMembers.userId, userId)
+          )
+        )
+        .limit(1);
+      orgMemberRole = orgMember?.role ?? null;
+    }
+
     // Check co-admin / staff in event_users
     const [collab] = await db
       .select({ role: eventUsers.role })
@@ -75,7 +91,11 @@ export const rbacService = {
       .where(and(eq(eventUsers.eventId, eventId), eq(eventUsers.userId, userId)))
       .limit(1);
 
-    const isAdmin = isOwner || (collab ? collab.role === 'admin' : false);
+    const isAdmin =
+      isOwner ||
+      orgMemberRole === 'owner' ||
+      orgMemberRole === 'admin' ||
+      (collab ? collab.role === 'admin' : false);
 
     // Check reader in event_readers
     const [reader] = await db
@@ -84,11 +104,14 @@ export const rbacService = {
       .where(and(eq(eventReaders.eventId, eventId), eq(eventReaders.userId, userId)))
       .limit(1);
 
-    const isReader = isAdmin || (reader ? reader.active : false);
+    const isReader =
+      isAdmin ||
+      orgMemberRole === 'operator' ||
+      (reader ? reader.active : false);
 
     return {
       eventId,
-      isOwner,
+      isOwner: isOwner || orgMemberRole === 'owner',
       isAdmin,
       isReader,
     };
@@ -271,4 +294,43 @@ export async function requireEventReader(req: Request, res: Response, next: Next
   } catch (error) {
     next(error);
   }
+}
+
+/**
+ * Middleware: Requires the event's owning organization plan to include a given feature.
+ * Must run after requireEventAdmin or requireEventReader (uses req.eventAccess.eventId).
+ */
+export function requireEventFeature(feature: keyof PlanFeatures, errorMessage?: string) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (isSuperOrPlatformAdmin(req.user?.role, req.user?.email)) {
+        return next();
+      }
+
+      const eventId = req.eventAccess?.eventId;
+      if (!eventId) {
+        return next();
+      }
+
+      const ctx = await planService.getEventContext(eventId);
+      if (!ctx) {
+        return next();
+      }
+
+      if (!ctx.plan.features[feature]) {
+        res.status(403).json({
+          success: false,
+          code: 'FEATURE_NOT_IN_PLAN',
+          error:
+            errorMessage ||
+            `Este recurso não está disponível no plano atual (${ctx.plan.name}). Faça upgrade para uma conta Empresa de Eventos.`,
+        });
+        return;
+      }
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
 }

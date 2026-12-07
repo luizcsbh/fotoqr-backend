@@ -4,6 +4,9 @@ import { db } from './database.js';
 import { env } from './env.js';
 import { users } from '../models/schema.js';
 import { logger } from '../utils/logger.js';
+import { planService } from '../services/plan.service.js';
+import { quotaService } from '../services/quota.service.js';
+import { isSuperAdminEmail } from '../middleware/rbac.js';
 
 /**
  * Idempotently ensures the Super Admin accounts configured in .env exist with super_admin role
@@ -180,5 +183,147 @@ export async function ensureSchema(): Promise<void> {
     `));
   } catch (err) {
     logger.error('Falha ao aplicar ajustes de schema na inicialização (mural de recados):', err);
+  }
+
+  try {
+    // User segmentation (personal vs company), organizations, plans, and storage/AI quotas
+    await db.execute(sql.raw(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type varchar(20) NOT NULL DEFAULT 'personal';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS default_organization_id INTEGER;
+
+      CREATE TABLE IF NOT EXISTS plans (
+        id SERIAL PRIMARY KEY,
+        slug varchar(50) NOT NULL UNIQUE,
+        name varchar(120) NOT NULL,
+        description text,
+        segment varchar(20) NOT NULL,
+        price_cents INTEGER NOT NULL DEFAULT 0,
+        billing_interval varchar(20) NOT NULL DEFAULT 'monthly',
+        storage_limit_bytes BIGINT NOT NULL,
+        ai_credits_monthly INTEGER NOT NULL DEFAULT 0,
+        max_active_events INTEGER,
+        max_members INTEGER DEFAULT 1,
+        retention_days INTEGER,
+        features jsonb NOT NULL,
+        is_active boolean NOT NULL DEFAULT true,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS organizations (
+        id SERIAL PRIMARY KEY,
+        name varchar(255) NOT NULL,
+        slug varchar(120) NOT NULL UNIQUE,
+        type varchar(20) NOT NULL DEFAULT 'personal',
+        owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        document varchar(32),
+        logo_url text,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS organizations_owner_user_id_idx ON organizations(owner_user_id);
+      CREATE INDEX IF NOT EXISTS organizations_type_idx ON organizations(type);
+
+      CREATE TABLE IF NOT EXISTS organization_members (
+        id SERIAL PRIMARY KEY,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role varchar(30) NOT NULL DEFAULT 'owner',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS org_members_org_user_idx ON organization_members(organization_id, user_id);
+      CREATE INDEX IF NOT EXISTS org_members_user_id_idx ON organization_members(user_id);
+
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id SERIAL PRIMARY KEY,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        plan_id INTEGER NOT NULL REFERENCES plans(id),
+        status varchar(30) NOT NULL DEFAULT 'active',
+        current_period_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        current_period_end TIMESTAMPTZ,
+        extra_storage_bytes BIGINT NOT NULL DEFAULT 0,
+        extra_ai_credits INTEGER NOT NULL DEFAULT 0,
+        external_customer_id varchar(255),
+        external_subscription_id varchar(255),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_org_unique_idx ON subscriptions(organization_id);
+      CREATE INDEX IF NOT EXISTS subscriptions_plan_id_idx ON subscriptions(plan_id);
+
+      CREATE TABLE IF NOT EXISTS organization_usage (
+        organization_id INTEGER PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+        storage_bytes_used BIGINT NOT NULL DEFAULT 0,
+        active_events_count INTEGER NOT NULL DEFAULT 0,
+        ai_period_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ai_credits_used INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS storage_bytes_used BIGINT NOT NULL DEFAULT 0;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS events_organization_id_idx ON events(organization_id);
+
+      ALTER TABLE photos ADD COLUMN IF NOT EXISTS thumbnail_size INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE IF NOT EXISTS ai_usage_logs (
+        id SERIAL PRIMARY KEY,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+        photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+        provider varchar(50) NOT NULL DEFAULT 'sightengine',
+        operation varchar(50) NOT NULL DEFAULT 'moderation',
+        credits_charged INTEGER NOT NULL DEFAULT 1,
+        outcome varchar(30) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS ai_usage_logs_org_created_idx ON ai_usage_logs(organization_id, created_at);
+      CREATE INDEX IF NOT EXISTS ai_usage_logs_event_id_idx ON ai_usage_logs(event_id);
+    `));
+
+    await planService.seedPlans();
+
+    // Backfill legacy users without an organization
+    const unprovisioned = await db
+      .select({ id: users.id, name: users.name, email: users.email, role: users.role })
+      .from(users)
+      .where(sql`${users.defaultOrganizationId} IS NULL`);
+
+    for (const u of unprovisioned) {
+      try {
+        let accountType: 'personal' | 'company' = 'personal';
+        let planSlug: string | undefined;
+
+        if (isSuperAdminEmail(u.email) || u.role === 'super_admin' || u.role === 'platform_admin') {
+          accountType = 'company';
+          planSlug = 'company_enterprise';
+        } else {
+          // Preserve existing workflows for legacy users who already have guests/invitations/readers
+          const res = await db.execute(sql`
+            SELECT 1 FROM events ev
+            WHERE ev.user_id = ${u.id}
+              AND (
+                EXISTS (SELECT 1 FROM event_guests g WHERE g.event_id = ev.id)
+                OR EXISTS (SELECT 1 FROM event_invitations inv WHERE inv.event_id = ev.id)
+                OR EXISTS (SELECT 1 FROM event_readers r WHERE r.event_id = ev.id)
+              )
+            LIMIT 1
+          `);
+          if (res.rows && res.rows.length > 0) {
+            accountType = 'company';
+            planSlug = 'company_pro';
+          }
+        }
+
+        const orgId = await planService.provisionWorkspaceForUser(u.id, u.name, accountType, undefined, planSlug);
+        await quotaService.recalculateUsage(orgId);
+      } catch (err) {
+        logger.error(`Falha ao migrar usuário ${u.id} para workspace/plano:`, err);
+      }
+    }
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (planos, organizações e quotas):', err);
   }
 }
