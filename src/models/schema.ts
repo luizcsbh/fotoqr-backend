@@ -28,6 +28,7 @@ export interface PlanFeatures {
   staffLinks: boolean;
   reports: boolean;
   aiModeration: boolean;
+  manualPhotoReview: boolean;
   hideAds: boolean;
   whiteLabel: boolean;
 }

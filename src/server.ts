@@ -29,7 +29,7 @@ async function startServer() {
   await ensureSchema();
 
   // Content moderation: report whether it is on, and re-check photos left unchecked by API outages
-  logModerationStatus(env.NODE_ENV);
+  logModerationStatus();
   startModerationRetryJob();
 
   const server = app.listen(PORT, '0.0.0.0', () => {

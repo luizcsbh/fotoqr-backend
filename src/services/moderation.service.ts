@@ -1,8 +1,7 @@
 /**
  * Content Moderation Service for FotoQREventos
  *
- * Uses the Sightengine API when credentials are configured (SIGHTENGINE_USER + SIGHTENGINE_SECRET),
- * otherwise moderation is disabled and every photo is treated as safe (a loud warning is logged).
+ * Uses the provider only when SIGHTENGINE_ENABLED and valid credentials are configured.
  *
  * Moderation categories checked: nudity, violence, gore.
  *
@@ -53,6 +52,7 @@ const config = () => {
   const review = parse(process.env.MODERATION_REVIEW_THRESHOLD, 0.6);
   const reject = parse(process.env.MODERATION_AUTO_REJECT_THRESHOLD, 0.9);
   return {
+    enabled: process.env.SIGHTENGINE_ENABLED === 'true',
     user: process.env.SIGHTENGINE_USER || '',
     secret: process.env.SIGHTENGINE_SECRET || '',
     models: process.env.SIGHTENGINE_MODELS || DEFAULT_MODELS,
@@ -62,20 +62,14 @@ const config = () => {
 };
 
 export function isModerationEnabled(): boolean {
-  const { user, secret } = config();
-  return Boolean(user && secret);
+  const { enabled, user, secret } = config();
+  return enabled && Boolean(user && secret);
 }
 
-/** Logs the moderation setup once at startup (error level in production when it is off). */
-export function logModerationStatus(nodeEnv: string): void {
+/** Logs provider status only when the integration was explicitly enabled. */
+export function logModerationStatus(): void {
   const c = config();
-  if (!isModerationEnabled()) {
-    const msg =
-      '[moderation] SIGHTENGINE_USER/SIGHTENGINE_SECRET não configurados: a moderação automática está DESLIGADA e todas as fotos serão publicadas sem análise.';
-    if (nodeEnv === 'production') logger.error(msg);
-    else logger.warn(msg);
-    return;
-  }
+  if (!isModerationEnabled()) return;
   logger.info(
     `[moderation] Sightengine ativo (modelos: ${c.models}; revisão manual ≥ ${Math.round(c.reviewThreshold * 100)}%, recusa automática ≥ ${Math.round(c.rejectThreshold * 100)}%).`
   );
@@ -169,8 +163,6 @@ async function checkViaSightengine(imageBuffer: Buffer, mimeType: string): Promi
   return { safe: true, outcome: 'safe', score };
 }
 
-let warnedNoProvider = false;
-
 /**
  * Main moderation function — used by the photo upload route and the retry job.
  * Flagged photos and photos the provider could not check are kept and sent to the event owner's
@@ -178,12 +170,6 @@ let warnedNoProvider = false;
  */
 export async function moderateImage(imageBuffer: Buffer, mimeType: string): Promise<ModerationResult> {
   if (!isModerationEnabled()) {
-    if (!warnedNoProvider) {
-      warnedNoProvider = true;
-      logger.warn(
-        '[moderation] No moderation API configured. Set SIGHTENGINE_USER and SIGHTENGINE_SECRET to enable automatic content filtering.'
-      );
-    }
     return { safe: true, outcome: 'disabled' };
   }
 

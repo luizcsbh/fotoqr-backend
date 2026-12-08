@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js';
 import { generateJWT } from '../src/services/auth.service.js';
 import { planService, DEFAULT_PLANS, AccountContext } from '../src/services/plan.service.js';
 import { quotaService, QuotaExceededError } from '../src/services/quota.service.js';
-import { aiQuotaService, AI_QUOTA_EXCEEDED_REASON } from '../src/services/aiQuota.service.js';
+import { aiQuotaService } from '../src/services/aiQuota.service.js';
 import { eventService } from '../src/services/event.service.js';
 import { photoService } from '../src/services/photo.service.js';
 import { rbacService } from '../src/middleware/rbac.js';
@@ -57,7 +57,7 @@ function makeContext(slug: string, overrides?: Partial<AccountContext['usage']>)
   };
 }
 
-describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy', () => {
+describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
   const app = createApp();
   const userToken = generateJWT(REGULAR_USER as never);
   const superToken = generateJWT(SUPER_ADMIN as never);
@@ -66,26 +66,31 @@ describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy',
     vi.restoreAllMocks();
   });
 
-  it('enforces AI moderation only on company plans in DEFAULT_PLANS and GET /api/plans', async () => {
+  it('disables automatic photo analysis and offers manual review by plan', async () => {
     for (const plan of DEFAULT_PLANS) {
-      if (plan.segment === 'personal') {
-        expect(plan.features.aiModeration).toBe(false);
-        expect(plan.aiCreditsMonthly).toBe(0);
-      } else {
-        expect(plan.features.aiModeration).toBe(true);
-        expect(plan.aiCreditsMonthly).toBeGreaterThan(0);
-      }
+      expect(plan.features.aiModeration).toBe(false);
+      expect(plan.aiCreditsMonthly).toBe(0);
+      expect(plan.features.manualPhotoReview).toBe(plan.slug !== 'personal_free');
+      expect(plan.features.messageWall).toBe(plan.slug !== 'personal_free');
     }
 
     const res = await request(app).get('/api/plans');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    const list = res.body.data as Array<{ slug: string; features: { aiModeration: boolean } }>;
+    const list = res.body.data as Array<{
+      slug: string;
+      features: { aiModeration: boolean; manualPhotoReview: boolean; messageWall: boolean };
+    }>;
     expect(list.map((p) => p.slug)).toEqual(
       expect.arrayContaining(['personal_free', 'personal_plus', 'company_pro', 'company_agency', 'company_enterprise'])
     );
-    expect(list.find((p) => p.slug === 'personal_free')?.features.aiModeration).toBe(false);
-    expect(list.find((p) => p.slug === 'company_pro')?.features.aiModeration).toBe(true);
+    expect(list.every((plan) => !plan.features.aiModeration)).toBe(true);
+    expect(list.find((p) => p.slug === 'personal_free')?.features.manualPhotoReview).toBe(false);
+    for (const slug of ['personal_plus', 'company_pro', 'company_agency', 'company_enterprise']) {
+      expect(list.find((plan) => plan.slug === slug)?.features.manualPhotoReview).toBe(true);
+    }
+    expect(list.find((p) => p.slug === 'personal_free')?.features.messageWall).toBe(false);
+    expect(list.find((p) => p.slug === 'personal_plus')?.features.messageWall).toBe(true);
   });
 
   it('POST /api/auth/register rejects an invalid accountType', async () => {
@@ -201,7 +206,7 @@ describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy',
     expect(reviewMap.size).toBe(0);
   });
 
-  it('gracefully routes uploaded photos to manual review when a company plan AI quota is exhausted', async () => {
+  it('does not analyze company-plan uploads when automatic analysis is disabled', async () => {
     vi.spyOn(eventService, 'getEventByUuid').mockResolvedValue({
       id: 557,
       uuid: 'uuid-ai-exhausted',
@@ -217,11 +222,10 @@ describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy',
       limitBytes: 500_000_000,
     });
     vi.spyOn(aiQuotaService, 'checkAvailability').mockResolvedValue({
-      enabled: true,
+      enabled: false,
       allowed: false,
-      reason: AI_QUOTA_EXCEEDED_REASON,
-      used: 10000,
-      limit: 10000,
+      used: 0,
+      limit: 0,
       remaining: 0,
     });
     const modSpy = vi.spyOn(moderationService, 'moderateImage');
@@ -234,7 +238,7 @@ describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy',
         storagePath: 'database',
         fileSize: 1024,
         status: 'success',
-        pendingApproval: true,
+        pendingApproval: false,
       },
     ]);
 
@@ -244,56 +248,10 @@ describe('User Segmentation, Storage Quotas, AI Quotas & Plan Migration Policy',
       .attach('photos', mockJpeg, 'foto.jpg');
 
     expect(res.status).toBe(200);
-    expect(res.body.summary.pendingApproval).toBe(1);
+    expect(res.body.summary.pendingApproval).toBe(0);
     expect(modSpy).not.toHaveBeenCalled();
     const reviewMap = uploadSpy.mock.calls[0][3] as Map<Express.Multer.File, string>;
-    expect(Array.from(reviewMap.values())).toContain(AI_QUOTA_EXCEEDED_REASON);
-  });
-
-  it('consumes 1 AI credit when moderation succeeds on a company plan upload', async () => {
-    vi.spyOn(eventService, 'getEventByUuid').mockResolvedValue({
-      id: 558,
-      uuid: 'uuid-ai-ok',
-      userId: REGULAR_USER.id,
-      organizationId: 77,
-      title: 'Festa Com IA',
-      isActive: true,
-      storageMode: 'fallback',
-    } as never);
-    vi.spyOn(quotaService, 'hasStorageCapacity').mockResolvedValue({
-      allowed: true,
-      remainingBytes: 100_000_000,
-      limitBytes: 500_000_000,
-    });
-    vi.spyOn(aiQuotaService, 'checkAvailability').mockResolvedValue({
-      enabled: true,
-      allowed: true,
-      used: 0,
-      limit: 10000,
-      remaining: 10000,
-    });
-    vi.spyOn(moderationService, 'moderateImage').mockResolvedValue({ safe: true, outcome: 'safe', score: 0.01 });
-    vi.spyOn(photoService, 'processAndUpload').mockResolvedValue([
-      {
-        id: 999,
-        originalFilename: 'foto.jpg',
-        storedFilename: 'foto.jpg',
-        storageProvider: 'database',
-        storagePath: 'database',
-        fileSize: 1024,
-        status: 'success',
-        pendingApproval: false,
-      },
-    ]);
-    const consumeSpy = vi.spyOn(aiQuotaService, 'consumeCredit').mockResolvedValue();
-
-    const mockJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-    const res = await request(app)
-      .post('/api/events/uuid-ai-ok/photos')
-      .attach('photos', mockJpeg, 'foto.jpg');
-
-    expect(res.status).toBe(200);
-    expect(consumeSpy).toHaveBeenCalledWith(77, 558, 999, 'safe');
+    expect(reviewMap.size).toBe(0);
   });
 
   it('enforces the plan migration policy on preview and selection routes', async () => {

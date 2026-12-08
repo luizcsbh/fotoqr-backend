@@ -280,7 +280,7 @@ router.put('/:id/qr-customization', authenticateToken, async (req: Request, res:
 
 /**
  * PATCH /api/events/:id/photo-approval
- * Turns host review of guest photos on or off: while on, new photos stay hidden
+ * Turns manual approval of guest photos on or off: while on, new photos stay hidden
  * from the gallery until the owner approves them.
  * Body: { enabled?: boolean } — toggles the current value when omitted.
  */
@@ -314,8 +314,8 @@ router.patch('/:id/photo-approval', authenticateToken, async (req: Request, res:
     res.status(200).json({
       success: true,
       message: updatedEvent.requirePhotoApproval
-        ? 'Moderação ativada. Novas fotos só aparecem na galeria depois da sua aprovação.'
-        : 'Moderação desativada. Novas fotos aparecem na galeria na hora.',
+        ? 'Aprovação manual ativada. Novas fotos só aparecem na galeria depois da sua aprovação.'
+        : 'Aprovação manual desativada. Novas fotos aparecem na galeria na hora.',
       data: updatedEvent,
     });
   } catch (error) {

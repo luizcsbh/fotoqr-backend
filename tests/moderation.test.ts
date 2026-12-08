@@ -25,6 +25,7 @@ describe('moderation.service', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    process.env.SIGHTENGINE_ENABLED = 'true';
     process.env.SIGHTENGINE_USER = 'user';
     process.env.SIGHTENGINE_SECRET = 'secret';
     delete process.env.MODERATION_REVIEW_THRESHOLD;
@@ -36,12 +37,20 @@ describe('moderation.service', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    delete process.env.SIGHTENGINE_ENABLED;
     delete process.env.SIGHTENGINE_USER;
     delete process.env.SIGHTENGINE_SECRET;
   });
 
   it('is disabled without credentials', async () => {
     delete process.env.SIGHTENGINE_USER;
+    const res = await moderateImage(img, 'image/jpeg');
+    expect(res.outcome).toBe('disabled');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('is disabled by default even when credentials are present', async () => {
+    delete process.env.SIGHTENGINE_ENABLED;
     const res = await moderateImage(img, 'image/jpeg');
     expect(res.outcome).toBe('disabled');
     expect(fetchMock).not.toHaveBeenCalled();

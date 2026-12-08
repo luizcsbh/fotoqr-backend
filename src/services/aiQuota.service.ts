@@ -2,8 +2,9 @@ import { eq, sql, and } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { aiUsageLogs, organizationUsage } from '../models/schema.js';
 import { planService } from './plan.service.js';
+import { isModerationEnabled } from './moderation.service.js';
 
-export const AI_QUOTA_EXCEEDED_REASON = 'Cota de IA do plano esgotada — foto enviada para aprovação manual';
+export const AI_QUOTA_EXCEEDED_REASON = 'Limite de análises do plano atingido — foto enviada para aprovação manual';
 
 export interface AiQuotaAvailability {
   enabled: boolean;
@@ -21,6 +22,10 @@ export const aiQuotaService = {
    * uploads proceed directly without calling Sightengine and without forcing manual review.
    */
   async checkAvailability(organizationId: number): Promise<AiQuotaAvailability> {
+     if (!isModerationEnabled()) {
+       return { enabled: false, allowed: false, used: 0, limit: 0, remaining: 0 };
+     }
+
     const ctx = await planService.getOrganizationContext(organizationId);
     const used = ctx.usage.aiCreditsUsed;
     const limit = ctx.usage.aiCreditsLimit;
@@ -60,6 +65,8 @@ export const aiQuotaService = {
     photoId: number | null,
     outcome: 'safe' | 'flagged' | 'rejected'
   ): Promise<void> {
+    if (!isModerationEnabled()) return;
+
     await planService.ensureCurrentAiPeriod(organizationId);
 
     await db.transaction(async (tx) => {

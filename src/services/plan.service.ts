@@ -52,10 +52,11 @@ export const DEFAULT_PLANS: Array<{
       checkin: false,
       whatsappDispatch: false,
       djPlaylist: false,
-      messageWall: true,
+      messageWall: false,
       staffLinks: false,
       reports: false,
       aiModeration: false,
+      manualPhotoReview: false,
       hideAds: false,
       whiteLabel: false,
     },
@@ -82,6 +83,7 @@ export const DEFAULT_PLANS: Array<{
       staffLinks: false,
       reports: false,
       aiModeration: false,
+      manualPhotoReview: true,
       hideAds: true,
       whiteLabel: false,
     },
@@ -89,12 +91,12 @@ export const DEFAULT_PLANS: Array<{
   {
     slug: 'company_pro',
     name: 'Empresa Pro',
-    description: 'Para cerimonialistas, fotógrafos e produtores: convites, portaria QR, equipe e 10.000 análises de IA/mês.',
+    description: 'Para cerimonialistas, fotógrafos e produtores: convites, portaria QR e equipe para organizar eventos.',
     segment: 'company',
     priceCents: 9900,
     billingInterval: 'monthly',
     storageLimitBytes: 50 * GB,
-    aiCreditsMonthly: 10000,
+    aiCreditsMonthly: 0,
     maxActiveEvents: 8,
     maxMembers: 3,
     retentionDays: null,
@@ -107,7 +109,8 @@ export const DEFAULT_PLANS: Array<{
       messageWall: true,
       staffLinks: true,
       reports: true,
-      aiModeration: true,
+      aiModeration: false,
+      manualPhotoReview: true,
       hideAds: true,
       whiteLabel: false,
     },
@@ -115,12 +118,12 @@ export const DEFAULT_PLANS: Array<{
   {
     slug: 'company_agency',
     name: 'Agência & Casa de Eventos',
-    description: 'Escala multi-eventos com 250 GB, 50.000 análises de IA/mês, 12 membros e white-label.',
+    description: 'Escala multi-eventos com 250 GB, 12 membros e white-label.',
     segment: 'company',
     priceCents: 24900,
     billingInterval: 'monthly',
     storageLimitBytes: 250 * GB,
-    aiCreditsMonthly: 50000,
+    aiCreditsMonthly: 0,
     maxActiveEvents: 30,
     maxMembers: 12,
     retentionDays: 730,
@@ -133,7 +136,8 @@ export const DEFAULT_PLANS: Array<{
       messageWall: true,
       staffLinks: true,
       reports: true,
-      aiModeration: true,
+      aiModeration: false,
+      manualPhotoReview: true,
       hideAds: true,
       whiteLabel: true,
     },
@@ -141,12 +145,12 @@ export const DEFAULT_PLANS: Array<{
   {
     slug: 'company_enterprise',
     name: 'Enterprise',
-    description: 'Armazenamento dedicado, eventos ilimitados e cota de IA sob medida.',
+    description: 'Armazenamento dedicado, eventos ilimitados e recursos personalizados.',
     segment: 'company',
     priceCents: 0,
     billingInterval: 'monthly',
     storageLimitBytes: 1 * TB,
-    aiCreditsMonthly: 250000,
+    aiCreditsMonthly: 0,
     maxActiveEvents: null,
     maxMembers: null,
     retentionDays: null,
@@ -159,12 +163,30 @@ export const DEFAULT_PLANS: Array<{
       messageWall: true,
       staffLinks: true,
       reports: true,
-      aiModeration: true,
+      aiModeration: false,
+      manualPhotoReview: true,
       hideAds: true,
       whiteLabel: true,
     },
   },
 ];
+
+function normalizePlanForCurrentFeatures(plan: Plan): Plan {
+  const defaultPlan = DEFAULT_PLANS.find((item) => item.slug === plan.slug);
+  return {
+    ...plan,
+    description: defaultPlan?.description ?? plan.description,
+    aiCreditsMonthly: 0,
+    features: {
+      ...(defaultPlan?.features ?? {}),
+      ...plan.features,
+      aiModeration: false,
+      messageWall: defaultPlan?.features.messageWall ?? plan.features?.messageWall ?? false,
+      manualPhotoReview:
+        defaultPlan?.features.manualPhotoReview ?? plan.features?.manualPhotoReview ?? plan.slug !== 'personal_free',
+    },
+  };
+}
 
 export interface AccountContext {
   accountType: AccountType;
@@ -313,7 +335,7 @@ export const planService = {
         .where(eq(plans.isActive, true))
         .orderBy(asc(plans.sortOrder), asc(plans.id));
     }
-    return rows;
+    return rows.map(normalizePlanForCurrentFeatures);
   },
 
   async getPlanBySlug(slug: string): Promise<Plan> {
@@ -325,7 +347,7 @@ export const planService = {
     if (!plan) {
       throw new PlanServiceError(`Plano "${slug}" não encontrado.`, 404, 'PLAN_NOT_FOUND');
     }
-    return plan;
+    return normalizePlanForCurrentFeatures(plan);
   },
 
   /**
@@ -602,7 +624,7 @@ export const planService = {
     }
 
     // If a company trial expired, downgrade its effective entitlements to personal_free until renewed
-    let effectivePlan = subRow.plan;
+    let effectivePlan = normalizePlanForCurrentFeatures(subRow.plan);
     let effectiveStatus = subRow.subscription.status;
     if (
       effectiveStatus === 'trialing' &&
@@ -622,7 +644,7 @@ export const planService = {
     const storageBytesUsed = Number(usage?.storageBytesUsed ?? 0);
     const storageLimitBytes = Number(effectivePlan.storageLimitBytes) + Number(subRow.subscription.extraStorageBytes || 0);
     const aiCreditsUsed = Number(usage?.aiCreditsUsed ?? 0);
-    const aiCreditsLimit = Number(effectivePlan.aiCreditsMonthly) + Number(subRow.subscription.extraAiCredits || 0);
+    const aiCreditsLimit = 0;
 
     return {
       accountType: org.type === 'company' ? 'company' : 'personal',
@@ -650,7 +672,7 @@ export const planService = {
         currentPeriodStart: subRow.subscription.currentPeriodStart,
         currentPeriodEnd: subRow.subscription.currentPeriodEnd,
         extraStorageBytes: Number(subRow.subscription.extraStorageBytes || 0),
-        extraAiCredits: Number(subRow.subscription.extraAiCredits || 0),
+        extraAiCredits: 0,
       },
       usage: {
         storageBytesUsed,
@@ -710,7 +732,7 @@ export const planService = {
     }
 
     const targetStorageLimit = Number(targetPlan.storageLimitBytes) + Number(ctx.subscription.extraStorageBytes || 0);
-    const targetAiLimit = Number(targetPlan.aiCreditsMonthly) + Number(ctx.subscription.extraAiCredits || 0);
+    const targetAiLimit = 0;
 
     const blockers: Array<{ code: string; message: string }> = [];
     const warnings: Array<{ code: string; message: string }> = [];
@@ -773,27 +795,12 @@ export const planService = {
       });
     }
 
-    // Rule 4: Feature downgrades (AI moderation & corporate suite)
-    const losesAiModeration = Boolean(ctx.plan.features.aiModeration && !targetPlan.features.aiModeration);
-    if (losesAiModeration) {
-      warnings.push({
-        code: 'AI_MODERATION_DISABLED',
-        message: `A moderação automática por IA será desativada nos próximos envios (recurso exclusivo dos planos Empresa).`,
-      });
-    }
-
+    // Rule 4: Corporate suite downgrade
     const losesCompanySuite = Boolean(ctx.plan.features.invitations && !targetPlan.features.invitations);
     if (losesCompanySuite) {
       warnings.push({
         code: 'COMPANY_SUITE_LOCKED',
         message: `Os módulos de Convites, Portaria/Check-in, Links de Staff e Relatórios serão bloqueados após a migração para o segmento Pessoal (dados existentes não são apagados).`,
-      });
-    }
-
-    if (ctx.plan.features.aiModeration && targetPlan.features.aiModeration && ctx.usage.aiCreditsUsed > 0) {
-      warnings.push({
-        code: 'AI_USAGE_CARRIED_OVER',
-        message: `Os ${ctx.usage.aiCreditsUsed.toLocaleString('pt-BR')} créditos de IA já consumidos neste mês serão mantidos na contagem do novo plano.`,
       });
     }
 
@@ -834,16 +841,14 @@ export const planService = {
         targetStorageLimitBytes: targetStorageLimit,
         eventsToPauseCount,
         membersToRemoveCount,
-        losesAiModeration,
+        losesAiModeration: false,
         losesCompanySuite,
-        preservesAiUsageInCycle: ctx.usage.aiCreditsUsed > 0,
+        preservesAiUsageInCycle: false,
       },
       policyRules: [
         'Downgrade bloqueado caso o armazenamento em uso ultrapasse a cota do plano de destino.',
         'Eventos ativos acima do novo limite são pausados do mais antigo ao mais novo (sem apagar fotos).',
         'Ao migrar de Empresa para Pessoal, colaboradores extras perdem acesso e recursos corporativos ficam bloqueados.',
-        'O consumo mensal de IA é preservado no ciclo atual para evitar reinício indevido de cota.',
-        'Moderação automática por IA fica ativa apenas nos planos Empresa.',
       ],
     };
   },

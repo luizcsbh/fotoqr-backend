@@ -19,6 +19,10 @@ services:
         value: https://fotoqreventos.netlify.app
       - key: BACKEND_PUBLIC_URL
         value: https://fotoqr-backend.onrender.com
+      - key: BREVO_API_KEY
+        sync: false
+      - key: SMTP_FROM
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: SESSION_SECRET
@@ -35,6 +39,8 @@ services:
         sync: false
       - key: SIGHTENGINE_SECRET
         sync: false
+      - key: SIGHTENGINE_ENABLED
+        value: "false"
       - key: MODERATION_REVIEW_THRESHOLD
         value: "0.6"
       - key: MODERATION_AUTO_REJECT_THRESHOLD

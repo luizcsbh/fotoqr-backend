@@ -14,7 +14,7 @@ import { messageWallService } from '../services/messageWall.service.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
 import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { logger } from '../utils/logger.js';
-import { moderateImage, ModerationResult } from '../services/moderation.service.js';
+import { isModerationEnabled, moderateImage, ModerationResult } from '../services/moderation.service.js';
 import { isValidPhotoKey } from '../utils/photoAccess.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
 import { planService } from '../services/plan.service.js';
@@ -78,9 +78,11 @@ router.post(
       // Check AI moderation quota before calling Sightengine:
       // - If the plan has AI moderation disabled (free/personal), skip Sightengine without holding photos in pending.
       // - If the plan has AI moderation enabled (company) but credits are exhausted, route safely to manual review.
-      const aiQuota = eventOrgId
-        ? await aiQuotaService.checkAvailability(eventOrgId)
-        : { enabled: true, allowed: true, used: 0, limit: 0, remaining: Number.MAX_SAFE_INTEGER };
+      const aiQuota = isModerationEnabled()
+        ? eventOrgId
+          ? await aiQuotaService.checkAvailability(eventOrgId)
+          : { enabled: true, allowed: true, used: 0, limit: 0, remaining: Number.MAX_SAFE_INTEGER }
+        : { enabled: false, allowed: false, used: 0, limit: 0, remaining: 0 };
       let remainingAiCredits = aiQuota.remaining;
 
       // Automatic moderation (4 photos at a time): almost-certainly inappropriate photos are discarded,
@@ -131,7 +133,7 @@ router.post(
             storagePath: '',
             fileSize: file.size,
             status: 'failed',
-            error: 'Esta foto foi recusada pela moderação automática por conter conteúdo impróprio.',
+            error: 'Esta foto não foi aceita para publicação.',
           });
           if (eventOrgId) {
             await aiQuotaService.consumeCredit(eventOrgId, event.id, null, 'rejected').catch(() => undefined);
@@ -167,7 +169,7 @@ router.post(
 
       let message = `${successCount} fotos enviadas com sucesso!`;
       if (duplicateCount > 0) message += ` (${duplicateCount} duplicadas ignoradas)`;
-      if (rejected.length > 0) message += ` ${rejected.length} foto(s) recusada(s) pela moderação automática.`;
+      if (rejected.length > 0) message += ` ${rejected.length} foto(s) não puderam ser publicadas.`;
       const pendingCount = results.filter((r) => r.status === 'success' && r.pendingApproval).length;
       if (pendingCount > 0) {
         message += ' As fotos aparecem na galeria depois da aprovação do anfitrião.';

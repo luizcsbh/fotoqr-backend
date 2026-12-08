@@ -80,6 +80,15 @@ export class EventService {
       );
     }
 
+    const wantsPhotoApproval = Boolean(data.requirePhotoApproval ?? data.require_photo_approval ?? false);
+    if (wantsPhotoApproval && !ctx.plan.features.manualPhotoReview) {
+      throw new PlanServiceError(
+        'A aprovação manual das fotos não está disponível no plano atual. Faça upgrade para ativá-la.',
+        403,
+        'FEATURE_NOT_IN_PLAN'
+      );
+    }
+
     const uuid = uuidv4();
     const storageMode = 'fallback';
 
@@ -110,7 +119,7 @@ export class EventService {
         storageMode,
         isActive: true,
         enableDjPlaylist: wantsDj,
-        requirePhotoApproval: Boolean(data.requirePhotoApproval ?? data.require_photo_approval ?? false),
+        requirePhotoApproval: wantsPhotoApproval,
         photoCount: 0,
         storageBytesUsed: 0,
       })
@@ -217,10 +226,34 @@ export class EventService {
       updatePayload.enableDjPlaylist = Boolean(data.enableDjPlaylist ?? data.enable_dj_playlist);
     }
     if (data.requirePhotoApproval !== undefined || data.require_photo_approval !== undefined) {
-      updatePayload.requirePhotoApproval = Boolean(data.requirePhotoApproval ?? data.require_photo_approval);
+      const requirePhotoApproval = Boolean(data.requirePhotoApproval ?? data.require_photo_approval);
+      if (requirePhotoApproval) {
+        const organizationId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+        const ctx = organizationId ? await planService.getOrganizationContext(organizationId) : null;
+        if (!ctx?.plan.features.manualPhotoReview) {
+          throw new PlanServiceError(
+            'A aprovação manual das fotos não está disponível no plano atual. Faça upgrade para ativá-la.',
+            403,
+            'FEATURE_NOT_IN_PLAN'
+          );
+        }
+      }
+      updatePayload.requirePhotoApproval = requirePhotoApproval;
     }
     if (data.enableMessageWall !== undefined || data.enable_message_wall !== undefined) {
-      updatePayload.enableMessageWall = Boolean(data.enableMessageWall ?? data.enable_message_wall);
+      const enableMessageWall = Boolean(data.enableMessageWall ?? data.enable_message_wall);
+      if (enableMessageWall) {
+        const organizationId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+        const ctx = organizationId ? await planService.getOrganizationContext(organizationId) : null;
+        if (!ctx?.plan.features.messageWall) {
+          throw new PlanServiceError(
+            'O mural de recados não está disponível no plano atual. Faça upgrade para ativá-lo.',
+            403,
+            'FEATURE_NOT_IN_PLAN'
+          );
+        }
+      }
+      updatePayload.enableMessageWall = enableMessageWall;
     }
     if (data.invitationTemplate !== undefined || data.invitation_template !== undefined) {
       updatePayload.invitationTemplate = data.invitationTemplate ?? data.invitation_template ?? null;
@@ -433,10 +466,23 @@ export class EventService {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
     }
 
+    const nextEnabled = enabled ?? !event.requirePhotoApproval;
+    if (nextEnabled) {
+      const organizationId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+      const ctx = organizationId ? await planService.getOrganizationContext(organizationId) : null;
+      if (!ctx?.plan.features.manualPhotoReview) {
+        throw new PlanServiceError(
+          'A aprovação manual das fotos não está disponível no plano atual. Faça upgrade para ativá-la.',
+          403,
+          'FEATURE_NOT_IN_PLAN'
+        );
+      }
+    }
+
     const [updatedEvent] = await db
       .update(events)
       .set({
-        requirePhotoApproval: enabled ?? !event.requirePhotoApproval,
+        requirePhotoApproval: nextEnabled,
         updatedAt: new Date(),
       })
       .where(eq(events.id, eventId))
