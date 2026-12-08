@@ -215,8 +215,16 @@ export class EventService {
     const rawEnd = data.endAt ?? data.end_at ?? data.endDate ?? data.end_date;
     if (rawEnd !== undefined) {
       const parsed = rawEnd ? new Date(rawEnd) : null;
+      if (!parsed || isNaN(parsed.getTime())) {
+        throw new Error('A data e hora de término do evento são obrigatórias e devem ser válidas.');
+      }
       updatePayload.endAt = parsed;
       updatePayload.endDate = parsed;
+    } else {
+      const existingEnd = event.endAt || event.endDate;
+      if (!existingEnd) {
+        throw new Error('A data e hora de término do evento são obrigatórias.');
+      }
     }
 
     if (data.isActive !== undefined || data.is_active !== undefined) {
@@ -517,6 +525,51 @@ export class EventService {
   /**
    * Deletes an event together with every photo uploaded to it (database rows and stored files).
    */
+  async purgeEventByRetention(eventId: number): Promise<{ event: Event; photosDeleted: number }> {
+    const [event] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+    if (!event) {
+      throw new Error('Evento não encontrado.');
+    }
+
+    const deletedPhotos = await db.transaction(async (tx) => {
+      const removed = await tx
+        .delete(photos)
+        .where(eq(photos.eventId, eventId))
+        .returning({
+          storageProvider: photos.storageProvider,
+          storagePath: photos.storagePath,
+          fileSize: photos.fileSize,
+          thumbnailSize: photos.thumbnailSize,
+        });
+      await tx.delete(events).where(eq(events.id, eventId));
+      return removed;
+    });
+
+    const orgId = event.organizationId;
+    if (orgId) {
+      const freedBytes = deletedPhotos.reduce(
+        (sum, photo) => sum + (Number(photo.fileSize) || 0) + (Number(photo.thumbnailSize) || 0),
+        0
+      );
+      if (freedBytes > 0) {
+        await quotaService.releaseStorage(orgId, null, freedBytes);
+      }
+      await quotaService.recalculateUsage(orgId);
+    }
+
+    for (const photo of deletedPhotos) {
+      if (photo.storageProvider === 'local' || photo.storageProvider === 'supabase') {
+        await localStorageService.deletePhoto(photo.storagePath);
+      }
+    }
+    await localStorageService.deleteEventFolder(eventId);
+
+    logger.info(
+      `Evento ${eventId} excluído automaticamente pela retenção de 30 dias com ${deletedPhotos.length} foto(s)`
+    );
+    return { event, photosDeleted: deletedPhotos.length };
+  }
+
   async deleteEvent(
     eventId: number,
     userId: number,

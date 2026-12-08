@@ -5,6 +5,7 @@ import { logger } from './utils/logger.js';
 import { ensureSchema } from './config/ensureSchema.js';
 import { logModerationStatus } from './services/moderation.service.js';
 import { startModerationRetryJob } from './services/moderationRetry.service.js';
+import { startEventRetentionJob } from './services/eventRetention.service.js';
 
 async function startServer() {
   const app = createApp();
@@ -31,6 +32,7 @@ async function startServer() {
   // Content moderation: report whether it is on, and re-check photos left unchecked by API outages
   logModerationStatus();
   startModerationRetryJob();
+  startEventRetentionJob();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     logger.info(`Servidor FotoQREventos rodando com sucesso na porta ${PORT} em 0.0.0.0`);

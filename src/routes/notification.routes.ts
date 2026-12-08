@@ -1,0 +1,56 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { authenticateToken } from '../middleware/auth.js';
+import { db } from '../config/database.js';
+import { notifications } from '../models/schema.js';
+
+const router = Router();
+
+router.get('/', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const items = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, req.user!.id))
+      .orderBy(desc(notifications.createdAt))
+      .limit(50);
+    const unreadResult = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, req.user!.id), isNull(notifications.readAt)));
+    res.json({ success: true, data: items, unreadCount: unreadResult[0]?.count ?? 0 });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch('/:id/read', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      res.status(400).json({ success: false, error: 'Notificação inválida.' });
+      return;
+    }
+    await db
+      .update(notifications)
+      .set({ readAt: new Date() })
+      .where(and(eq(notifications.id, id), eq(notifications.userId, req.user!.id)));
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/read-all', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await db
+      .update(notifications)
+      .set({ readAt: new Date() })
+      .where(and(eq(notifications.userId, req.user!.id), isNull(notifications.readAt)));
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;

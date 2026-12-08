@@ -67,7 +67,7 @@ export const DEFAULT_PLANS: Array<{
     description: 'Mais espaço em nuvem, sem anúncios e playlist de DJ para compartilhar fotos da festa.',
     segment: 'personal',
     priceCents: 3990,
-    billingInterval: 'one_time',
+    billingInterval: 'monthly',
     storageLimitBytes: 10 * GB,
     aiCreditsMonthly: 0,
     maxActiveEvents: 3,

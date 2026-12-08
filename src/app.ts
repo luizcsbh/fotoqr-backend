@@ -21,6 +21,7 @@ import messageRoutes from './routes/message.routes.js';
 import invitationRoutes from './routes/invitation.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import planRoutes from './routes/plan.routes.js';
+import notificationRoutes from './routes/notification.routes.js';
 import { getUserAvatar } from './services/auth.service.js';
 
 export const createApp = (): Express => {
@@ -160,6 +161,7 @@ export const createApp = (): Express => {
   app.use('/api', messageRoutes);
   app.use('/api', invitationRoutes);
   app.use('/api/v1', invitationRoutes);
+  app.use('/api/notifications', notificationRoutes);
 
   // 404 Route Not Found Handler
   app.use((req: Request, res: Response) => {

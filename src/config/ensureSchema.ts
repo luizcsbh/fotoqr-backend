@@ -126,6 +126,37 @@ export async function ensureSchema(): Promise<void> {
     logger.error('Falha ao aplicar ajustes de schema na inicialização (auditoria e gestão de usuários):', err);
   }
 
+  try {
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+        type varchar(50) NOT NULL,
+        level varchar(20) NOT NULL,
+        title varchar(255) NOT NULL,
+        message text NOT NULL,
+        metadata jsonb,
+        read_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS notifications_user_created_idx ON notifications(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS notifications_user_read_idx ON notifications(user_id, read_at);
+
+      CREATE TABLE IF NOT EXISTS event_retention_alerts (
+        id SERIAL PRIMARY KEY,
+        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        level varchar(20) NOT NULL,
+        deletion_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS event_retention_alert_event_level_idx
+        ON event_retention_alerts(event_id, level);
+    `));
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (notificações de retenção):', err);
+  }
+
   await ensureSuperAdmin();
   try {
     await db.execute(sql.raw('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0'));

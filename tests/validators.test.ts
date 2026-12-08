@@ -65,6 +65,7 @@ describe('Validators & Utilities', () => {
         title: 'Casamento Mariana e Felipe',
         description: 'Compartilhe suas melhores fotos deste dia especial!',
         eventDate: '2026-11-20T18:00:00Z',
+        endDate: '2026-11-21T02:00:00Z',
         storageMode: 'fallback',
       });
       expect(result.valid).toBe(true);
@@ -90,6 +91,7 @@ describe('Validators & Utilities', () => {
     it('should reject invalid storage mode', () => {
       const result = validateEventInput({
         title: 'Aniversário 30 anos',
+        endDate: '2026-11-21T02:00:00Z',
         storageMode: 'invalid_mode',
       });
       expect(result.valid).toBe(false);
@@ -100,9 +102,18 @@ describe('Validators & Utilities', () => {
       const result = validateEventInput({
         title: 'Formatura 2026',
         eventDate: 'data-invalida',
+        endDate: '2026-11-21T02:00:00Z',
       });
       expect(result.valid).toBe(false);
       expect(result.errors[0]).toContain('data do evento é inválida');
+    });
+
+    it('should reject event without end date', () => {
+      const result = validateEventInput({
+        title: 'Evento sem encerramento',
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('A data e hora de término do evento são obrigatórias.');
     });
   });
 

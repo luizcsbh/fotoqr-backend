@@ -434,6 +434,46 @@ export const auditLogs = pgTable(
   ]
 );
 
+// In-app retention notices for event owners and administrators.
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    eventId: integer('event_id').references(() => events.id, { onDelete: 'set null' }),
+    type: varchar('type', { length: 50 }).notNull(),
+    level: varchar('level', { length: 20 }).notNull(),
+    title: varchar('title', { length: 255 }).notNull(),
+    message: text('message').notNull(),
+    metadata: jsonb('metadata'),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('notifications_user_created_idx').on(table.userId, table.createdAt),
+    index('notifications_user_read_idx').on(table.userId, table.readAt),
+  ]
+);
+
+// One retention alert per event and level, preventing duplicate notices and e-mails.
+export const eventRetentionAlerts = pgTable(
+  'event_retention_alerts',
+  {
+    id: serial('id').primaryKey(),
+    eventId: integer('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    level: varchar('level', { length: 20 }).notNull(),
+    deletionAt: timestamp('deletion_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('event_retention_alert_event_level_idx').on(table.eventId, table.level),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ many }) => ({
   events: many(events),

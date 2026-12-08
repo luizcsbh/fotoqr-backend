@@ -137,13 +137,15 @@ export function validateEventInput(data: any): ValidationResult {
     }
   }
 
-  const rawEnd = data.endDate || data.end_date;
+  const rawEnd = data.endDate || data.end_date || data.endAt || data.end_at;
   let parsedEnd: Date | null = null;
   if (rawEnd !== undefined && rawEnd !== null && rawEnd !== '') {
     parsedEnd = new Date(rawEnd);
     if (isNaN(parsedEnd.getTime())) {
       errors.push('A data/hora de término do evento é inválida.');
     }
+  } else {
+    errors.push('A data e hora de término do evento são obrigatórias.');
   }
 
   if (parsedStart && parsedEnd && parsedEnd < parsedStart) {

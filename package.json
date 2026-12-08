@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "reset-password": "tsx src/scripts/reset-password.ts",
+    "retention": "tsx src/scripts/process-event-retention.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "migrate": "drizzle-kit push"
