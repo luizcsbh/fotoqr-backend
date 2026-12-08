@@ -21,7 +21,7 @@ interface SpotifyToken {
 
 let cachedToken: SpotifyToken | null = null;
 
-const UNAVAILABLE_BACKOFF_MS = 10 * 60 * 1000;
+const UNAVAILABLE_BACKOFF_MS = 60 * 1000;
 let unavailableUntil = 0;
 
 /** Spotify could not serve the request; callers fall back to manual song entry. */
@@ -73,8 +73,12 @@ async function getAccessToken(): Promise<string> {
   return cachedToken.access_token;
 }
 
+export type MusicProvider = 'spotify' | 'deezer';
+export type MusicSearchProvider = 'all' | MusicProvider;
+
 export interface SpotifyTrack {
   id: string;
+  source: MusicProvider;
   title: string;
   artist: string;
   albumName: string;
@@ -82,6 +86,17 @@ export interface SpotifyTrack {
   previewUrl: string | null;
   durationMs: number;
   spotifyUrl: string;
+  deezerUrl?: string;
+}
+
+export interface MusicCatalogSearchResult {
+  tracks: SpotifyTrack[];
+  providers: {
+    spotify: boolean;
+    deezer: boolean;
+  };
+  source: MusicSearchProvider;
+  message?: string;
 }
 
 /**
@@ -115,23 +130,28 @@ export async function searchSpotifyTracks(query: string, limit = 8): Promise<Spo
   const data = (await response.json()) as any;
   const items = data.tracks?.items ?? [];
 
-  return items.map((track: any) => ({
-    id: track.id,
-    title: track.name,
-    artist: track.artists?.map((a: any) => a.name).join(', ') ?? 'Artista Desconhecido',
-    albumName: track.album?.name ?? '',
-    albumArtUrl: track.album?.images?.[0]?.url ?? null,
-    previewUrl: track.preview_url ?? null,
-    durationMs: track.duration_ms ?? 0,
-    spotifyUrl: track.external_urls?.spotify ?? '',
-  }));
+  return items.map((track: any) => {
+    const title = track.name ?? '';
+    const artist = track.artists?.map((a: any) => a.name).join(', ') ?? 'Artista Desconhecido';
+    return {
+      id: track.id,
+      source: 'spotify' as const,
+      title,
+      artist,
+      albumName: track.album?.name ?? '',
+      albumArtUrl: track.album?.images?.[0]?.url ?? null,
+      previewUrl: track.preview_url ?? null,
+      durationMs: track.duration_ms ?? 0,
+      spotifyUrl: track.external_urls?.spotify ?? '',
+      deezerUrl: `https://www.deezer.com/search/${encodeURIComponent(`${title} ${artist}`)}`,
+    };
+  });
 }
 
 /**
- * Fallback catalog search on Deezer's public API (no account or key needed), used while
- * Spotify refuses requests. Results keep the SpotifyTrack shape; ids are prefixed with
- * "deezer:" so they never collide with Spotify ids, and `spotifyUrl` opens the same song
- * in Spotify's search so the DJ can still play it there.
+ * Searches Deezer's public track catalog (no API key required).
+ * Ids are prefixed with "deezer:" so they never collide with Spotify ids, and both
+ * direct Deezer URLs and Spotify search URLs are included for the DJ.
  */
 export async function searchDeezerTracks(query: string, limit = 8): Promise<SpotifyTrack[]> {
   const url = new URL('https://api.deezer.com/search/track');
@@ -149,6 +169,7 @@ export async function searchDeezerTracks(query: string, limit = 8): Promise<Spot
     const artist = track.artist?.name ?? 'Artista Desconhecido';
     return {
       id: `deezer:${track.id}`,
+      source: 'deezer' as const,
       title,
       artist,
       albumName: track.album?.title ?? '',
@@ -156,8 +177,85 @@ export async function searchDeezerTracks(query: string, limit = 8): Promise<Spot
       previewUrl: track.preview || null,
       durationMs: (track.duration ?? 0) * 1000,
       spotifyUrl: `https://open.spotify.com/search/${encodeURIComponent(`${title} ${artist}`)}`,
+      deezerUrl: track.link || `https://www.deezer.com/track/${track.id}`,
     };
   });
+}
+
+/**
+ * Interleaves tracks from Spotify and Deezer so both streaming catalogs stay represented.
+ */
+function interleaveTracks(spotifyTracks: SpotifyTrack[], deezerTracks: SpotifyTrack[], maxTotal = 12): SpotifyTrack[] {
+  const merged: SpotifyTrack[] = [];
+  const maxLen = Math.max(spotifyTracks.length, deezerTracks.length);
+  for (let i = 0; i < maxLen && merged.length < maxTotal; i++) {
+    if (i < spotifyTracks.length && merged.length < maxTotal) merged.push(spotifyTracks[i]);
+    if (i < deezerTracks.length && merged.length < maxTotal) merged.push(deezerTracks[i]);
+  }
+  return merged;
+}
+
+/**
+ * Searches Spotify, Deezer, or both catalogs in parallel depending on `provider`.
+ */
+export async function searchMusicCatalogs(
+  query: string,
+  provider: MusicSearchProvider = 'all',
+  limit = 8
+): Promise<MusicCatalogSearchResult> {
+  if (provider === 'deezer') {
+    const tracks = await searchDeezerTracks(query, limit);
+    return {
+      tracks,
+      providers: { spotify: isSpotifyAvailable(), deezer: true },
+      source: 'deezer',
+    };
+  }
+
+  if (provider === 'spotify') {
+    if (isSpotifyAvailable()) {
+      try {
+        const tracks = await searchSpotifyTracks(query, limit);
+        return {
+          tracks,
+          providers: { spotify: true, deezer: true },
+          source: 'spotify',
+        };
+      } catch {
+        // Fall through to Deezer catalog below so the user can still find the track and send it with Spotify link
+      }
+    }
+    const tracks = await searchDeezerTracks(query, limit);
+    return {
+      tracks,
+      providers: { spotify: false, deezer: true },
+      source: 'deezer',
+    };
+  }
+
+  // provider === 'all': query Spotify (when available) and Deezer simultaneously
+  const perProviderLimit = Math.max(4, Math.ceil(limit / 2) + 2);
+  const spotifyPromise = isSpotifyAvailable()
+    ? searchSpotifyTracks(query, perProviderLimit)
+    : Promise.reject(new SpotifyUnavailableError('Spotify unavailable'));
+  const deezerPromise = searchDeezerTracks(query, perProviderLimit);
+
+  const [spotifyOutcome, deezerOutcome] = await Promise.allSettled([spotifyPromise, deezerPromise]);
+  const spotifyOk = spotifyOutcome.status === 'fulfilled';
+  const deezerOk = deezerOutcome.status === 'fulfilled';
+
+  const spotifyTracks = spotifyOk ? spotifyOutcome.value : [];
+  const deezerTracks = deezerOk ? deezerOutcome.value : [];
+
+  if (!spotifyOk && !deezerOk) {
+    throw new Error('Falha ao buscar nos catálogos do Spotify e Deezer.');
+  }
+
+  return {
+    tracks: interleaveTracks(spotifyTracks, deezerTracks, 12),
+    providers: { spotify: spotifyOk, deezer: deezerOk },
+    source: spotifyOk && deezerOk ? 'all' : spotifyOk ? 'spotify' : 'deezer',
+  };
 }
 
 /** Whether Spotify is configured in this environment */

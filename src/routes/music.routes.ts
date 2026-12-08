@@ -3,7 +3,11 @@ import { eq, and, count, asc, sql } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { musicRequests, MusicRequest, eventDjs, users } from '../models/schema.js';
 import { eventService } from '../services/event.service.js';
-import { searchSpotifyTracks, searchDeezerTracks, isSpotifyAvailable } from '../services/spotify.service.js';
+import {
+  searchMusicCatalogs,
+  isSpotifyAvailable,
+  MusicSearchProvider,
+} from '../services/spotify.service.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
 import { isUniqueViolation } from '../utils/dbErrors.js';
@@ -58,8 +62,12 @@ router.get('/events/:uuid/music', async (req: Request, res: Response, next: Next
       total: songs.length,
       max: MAX_SONGS_PER_EVENT,
       enabled: event.enableDjPlaylist,
-      // Search stays available through the Deezer fallback even when Spotify refuses
+      // Search stays available through Spotify and Deezer
       spotifyEnabled: true,
+      providers: {
+        spotify: isSpotifyAvailable(),
+        deezer: true,
+      },
     });
   } catch (error) {
     next(error);
@@ -114,9 +122,10 @@ router.post('/events/:uuid/music', async (req: Request, res: Response, next: Nex
       return;
     }
 
-    // Check for duplicate Spotify track (if spotify ID provided)
+    // Deduplicate by provider track ID first, then by normalized title + artist (prevents asking
+    // for the same track twice via Spotify and Deezer IDs)
     if (spotifyTrackId) {
-      const [existing] = await db
+      const [existingById] = await db
         .select({ id: musicRequests.id })
         .from(musicRequests)
         .where(
@@ -127,33 +136,30 @@ router.post('/events/:uuid/music', async (req: Request, res: Response, next: Nex
         )
         .limit(1);
 
-      if (existing) {
+      if (existingById) {
         res.status(409).json({
           success: false,
           error: 'Esta música já foi pedida para este evento.',
         });
         return;
       }
-    } else {
-      // Fallback deduplication: normalize title + artist
-      // Drop accents but keep any letter/digit, so "Coração" matches "Coracao" and
-      // non-Latin titles do not all collapse into an empty string
-      const normalizeStr = (s: string) =>
-        s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-      const existing = await db.select().from(musicRequests).where(eq(musicRequests.eventId, event.id));
-      const isDuplicate = existing.some(
-        (r) =>
-          normalizeStr(r.title) === normalizeStr(title) &&
-          normalizeStr(r.artist) === normalizeStr(artist)
-      );
+    }
 
-      if (isDuplicate) {
-        res.status(409).json({
-          success: false,
-          error: 'Esta música já foi pedida para este evento.',
-        });
-        return;
-      }
+    const normalizeStr = (s: string) =>
+      s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const existing = await db.select().from(musicRequests).where(eq(musicRequests.eventId, event.id));
+    const isDuplicate = existing.some(
+      (r) =>
+        normalizeStr(r.title) === normalizeStr(title) &&
+        normalizeStr(r.artist) === normalizeStr(artist)
+    );
+
+    if (isDuplicate) {
+      res.status(409).json({
+        success: false,
+        error: 'Esta música já foi pedida para este evento.',
+      });
+      return;
     }
 
     const [inserted] = await db
@@ -478,11 +484,11 @@ router.patch('/events/:uuid/music/:songId/status', authenticateToken, async (req
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
-// GET /api/spotify/search?q=...
-// Public proxy: search Spotify tracks (avoids exposing credentials to frontend),
-// falling back to Deezer's public catalog when Spotify is unavailable
+// GET /api/spotify/search?q=...&provider=all|spotify|deezer
+// GET /api/music/search?q=...&provider=all|spotify|deezer
+// Public proxy: search Spotify and/or Deezer tracks without exposing credentials
 // ──────────────────────────────────────────────────────────────────────────────
-router.get('/spotify/search', async (req: Request, res: Response, next: NextFunction) => {
+router.get(['/spotify/search', '/music/search'], async (req: Request, res: Response, next: NextFunction) => {
   try {
     const q = (req.query.q as string)?.trim();
     if (!q || q.length < 2) {
@@ -490,27 +496,28 @@ router.get('/spotify/search', async (req: Request, res: Response, next: NextFunc
       return;
     }
 
-    if (isSpotifyAvailable()) {
-      try {
-        const tracks = await searchSpotifyTracks(q);
-        res.json({ success: true, data: tracks, spotifyEnabled: true, source: 'spotify' });
-        return;
-      } catch (spotifyError) {
-        logger.warn('[music] Busca no Spotify falhou; usando catálogo do Deezer.', spotifyError);
-      }
-    }
+    const rawProvider = String(req.query.provider ?? 'all').toLowerCase();
+    const provider: MusicSearchProvider =
+      rawProvider === 'spotify' || rawProvider === 'deezer' ? rawProvider : 'all';
 
-    // Spotify unconfigured or refusing (e.g. app owner without Premium): search Deezer instead
     try {
-      const tracks = await searchDeezerTracks(q);
-      res.json({ success: true, data: tracks, spotifyEnabled: true, source: 'deezer' });
-    } catch (fallbackError) {
-      // Both catalogs down: the guest falls back to manual entry
-      logger.warn('[music] Busca no Deezer falhou; usando modo manual.', fallbackError);
+      const result = await searchMusicCatalogs(q, provider);
+      res.json({
+        success: true,
+        data: result.tracks,
+        spotifyEnabled: result.providers.spotify || result.providers.deezer,
+        source: result.source,
+        providers: result.providers,
+        ...(result.message && { message: result.message }),
+      });
+    } catch (searchError) {
+      logger.warn('[music] Busca nos catálogos falhou; usando modo manual.', searchError);
       res.json({
         success: true,
         data: [],
         spotifyEnabled: false,
+        source: provider,
+        providers: { spotify: false, deezer: false },
         message: 'A busca de músicas está indisponível no momento. Digite o nome da música e do artista.',
       });
     }
