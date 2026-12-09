@@ -41,6 +41,36 @@ router.patch('/:id/read', authenticateToken, async (req: Request, res: Response,
   }
 });
 
+router.delete('/:id', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const rawId = String(req.params.id);
+    if (!/^\d+$/.test(rawId)) {
+      res.status(400).json({ success: false, error: 'ID de notificação inválido.' });
+      return;
+    }
+
+    const id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ success: false, error: 'ID de notificação inválido.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(notifications)
+      .where(and(eq(notifications.id, id), eq(notifications.userId, req.user!.id)))
+      .returning({ id: notifications.id });
+
+    if (!deleted) {
+      res.status(404).json({ success: false, error: 'Notificação não encontrada.' });
+      return;
+    }
+
+    res.json({ success: true, message: 'Notificação excluída.' });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/read-all', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
     await db
