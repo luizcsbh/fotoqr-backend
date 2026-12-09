@@ -109,7 +109,6 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         photoCount: event.photoCount,
         storageBytesUsed: event.storageBytesUsed,
         hideAds: Boolean(eventCtx?.plan.features.hideAds),
-        whiteLabel: Boolean(eventCtx?.plan.features.whiteLabel),
         publicUrl: event.publicUrl,
         qrCodeUrl: event.qrCodeUrl,
         createdAt: event.createdAt,

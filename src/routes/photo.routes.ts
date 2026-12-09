@@ -311,7 +311,6 @@ router.get('/events/:uuid/gallery', galleryLimiter, async (req: Request, res: Re
           photoCount: event.photoCount,
           enableMessageWall: event.enableMessageWall,
           hideAds: Boolean(eventCtx?.plan.features.hideAds),
-          whiteLabel: Boolean(eventCtx?.plan.features.whiteLabel),
         },
         photos: formattedPhotos,
         messages,

@@ -30,7 +30,6 @@ export interface PlanFeatures {
   aiModeration: boolean;
   manualPhotoReview: boolean;
   hideAds: boolean;
-  whiteLabel: boolean;
 }
 
 // Custom bytea column definition for binary storage in PostgreSQL
