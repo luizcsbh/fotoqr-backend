@@ -18,7 +18,9 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { generateJWT } from '../src/services/auth.service.js';
 import { guestService } from '../src/services/guest.service.js';
+import { eventService } from '../src/services/event.service.js';
 import { invitationService } from '../src/services/invitation.service.js';
+import { satisfactionSurveyService } from '../src/services/satisfactionSurvey.service.js';
 import { checkinService } from '../src/services/checkin.service.js';
 
 // Requisitos de RBAC: as rotas usam req.eventAccess para obter o eventId.
@@ -28,6 +30,8 @@ vi.mock('../src/middleware/rbac.js', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
   return {
     ...actual,
+    canAdminEvent: vi.fn().mockResolvedValue(true),
+    isSuperOrPlatformAdmin: vi.fn().mockReturnValue(true),
     requireEventAdmin: vi.fn((req: { eventAccess?: object }, _res: unknown, next: () => void) => {
       req.eventAccess = { eventId: 10, userId: 1, role: 'admin' };
       next();
@@ -58,6 +62,29 @@ describe('Módulo de Convites com QR Code', () => {
 
   const authToken = generateJWT(mockUser);
   const authHeader = `Bearer ${authToken}`;
+
+  it('cria link antecipado de pesquisa para o Superadmin após confirmação explícita', async () => {
+    vi.spyOn(eventService, 'getEventByIdOrUuid').mockResolvedValueOnce({ id: 10 } as never);
+    vi.spyOn(satisfactionSurveyService, 'createEarlySurveyLink').mockResolvedValueOnce({
+      guestName: 'Convidado de teste 01',
+      surveyUrl: 'https://fotoqreventos.netlify.app/avaliar/HBL5TN86',
+      submitted: false,
+    });
+
+    const res = await request(app)
+      .post('/api/satisfaction/events/10/guests/early-link')
+      .set('Authorization', authHeader)
+      .send({ guestName: 'Convidado de teste 01', confirmEarlyAccess: true });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.surveyUrl).toContain('/avaliar/');
+    expect(satisfactionSurveyService.createEarlySurveyLink).toHaveBeenCalledWith(
+      10,
+      'Convidado de teste 01',
+      mockUser.id,
+      expect.any(String)
+    );
+  });
 
   // -------------------------------------------------------------------------
   // 1. Autenticação obrigatória

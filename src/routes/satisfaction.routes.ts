@@ -1,10 +1,50 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateToken } from '../middleware/auth.js';
-import { canAdminEvent } from '../middleware/rbac.js';
+import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { eventService } from '../services/event.service.js';
 import { satisfactionSurveyService } from '../services/satisfactionSurvey.service.js';
 
 const router = Router();
+
+router.post('/events/:id/guests/early-link', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!isSuperOrPlatformAdmin(req.user?.role, req.user?.email)) {
+      res.status(403).json({ success: false, error: 'Somente o Superadmin pode antecipar este link de teste.' });
+      return;
+    }
+
+    const event = await eventService.getEventByIdOrUuid(
+      req.params.id as string,
+      req.user!.id,
+      req.user?.role,
+      req.user?.email
+    );
+    if (!event || !(await canAdminEvent({ id: req.user!.id, role: req.user?.role, email: req.user?.email }, event.id))) {
+      res.status(404).json({ success: false, error: 'Evento não encontrado.' });
+      return;
+    }
+
+    const guestName = typeof req.body?.guestName === 'string' ? req.body.guestName.trim() : '';
+    if (!guestName || req.body?.confirmEarlyAccess !== true) {
+      res.status(400).json({ success: false, error: 'Informe o convidado e confirme a antecipação do link.' });
+      return;
+    }
+
+    const data = await satisfactionSurveyService.createEarlySurveyLink(
+      event.id,
+      guestName,
+      req.user!.id,
+      req.ip
+    );
+    res.status(201).json({
+      success: true,
+      message: 'Link antecipado de teste criado; respostas serão contabilizadas nas métricas.',
+      data,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get('/events/:id', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {

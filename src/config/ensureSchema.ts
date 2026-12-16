@@ -250,9 +250,12 @@ export async function ensureSchema(): Promise<void> {
         token_hash VARCHAR(64) NOT NULL,
         scheduled_at TIMESTAMPTZ NOT NULL,
         sent_at TIMESTAMPTZ,
+        eligibility_override BOOLEAN NOT NULL DEFAULT false,
         submitted_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE event_survey_links
+        ADD COLUMN IF NOT EXISTS eligibility_override BOOLEAN NOT NULL DEFAULT false;
       CREATE UNIQUE INDEX IF NOT EXISTS event_survey_links_invitation_idx ON event_survey_links(invitation_id);
       CREATE UNIQUE INDEX IF NOT EXISTS event_survey_links_token_idx ON event_survey_links(token_hash);
       CREATE INDEX IF NOT EXISTS event_survey_links_event_idx ON event_survey_links(event_id);

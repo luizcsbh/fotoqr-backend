@@ -19,6 +19,7 @@ import { escapeHtml } from '../utils/html.js';
 import { planService } from './plan.service.js';
 import { deliveryService } from './delivery.service.js';
 import { invitationService } from './invitation.service.js';
+import { logAuditEvent } from './audit.service.js';
 
 const DEFAULT_CRITERIA = [
   'Recepção',
@@ -164,6 +165,117 @@ export class SatisfactionSurveyService {
     };
   }
 
+  async createEarlySurveyLink(eventId: number, guestName: string, userId: number, ipAddress?: string) {
+    await this.ensureEligibleEvent(eventId);
+    const [event] = await db
+      .select({ configured: events.satisfactionSurveyConfigured })
+      .from(events)
+      .where(eq(events.id, eventId))
+      .limit(1);
+    if (!event?.configured) {
+      throw Object.assign(new Error('Configure e salve a pesquisa antes de gerar o link.'), { statusCode: 409 });
+    }
+
+    const [activeCriterion] = await db
+      .select({ id: eventSurveyCriteria.id })
+      .from(eventSurveyCriteria)
+      .where(and(eq(eventSurveyCriteria.eventId, eventId), eq(eventSurveyCriteria.active, true)))
+      .limit(1);
+    if (!activeCriterion) {
+      throw Object.assign(new Error('Ative ao menos um serviço na pesquisa antes de gerar o link.'), { statusCode: 409 });
+    }
+
+    const matchingGuests = await db
+      .select({ id: eventGuests.id, name: eventGuests.name })
+      .from(eventGuests)
+      .where(and(eq(eventGuests.eventId, eventId), eq(eventGuests.name, guestName)))
+      .limit(2);
+    if (matchingGuests.length === 0) {
+      throw Object.assign(new Error('Convidado não encontrado neste evento.'), { statusCode: 404 });
+    }
+    if (matchingGuests.length > 1) {
+      throw Object.assign(new Error('Há mais de um convidado com esse nome. Não foi criado nenhum link.'), { statusCode: 409 });
+    }
+    const guest = matchingGuests[0];
+
+    const [invitation] = await db
+      .select({
+        id: eventInvitations.id,
+        entryCode: eventInvitations.entryCode,
+      })
+      .from(eventInvitations)
+      .where(and(
+        eq(eventInvitations.eventId, eventId),
+        eq(eventInvitations.guestId, guest.id),
+        ne(eventInvitations.status, 'cancelled')
+      ))
+      .limit(1);
+    if (!invitation) {
+      throw Object.assign(new Error('Gere primeiro o convite de entrada deste convidado.'), { statusCode: 409 });
+    }
+
+    const [existingLink] = await db
+      .select()
+      .from(eventSurveyLinks)
+      .where(eq(eventSurveyLinks.invitationId, invitation.id))
+      .limit(1);
+    if (existingLink?.submittedAt) {
+      throw Object.assign(new Error('Este convidado já respondeu à pesquisa.'), { statusCode: 409 });
+    }
+
+    const now = new Date();
+    let surveyLink = existingLink;
+    if (surveyLink) {
+      [surveyLink] = await db
+        .update(eventSurveyLinks)
+        .set({ sentAt: now, eligibilityOverride: true })
+        .where(eq(eventSurveyLinks.id, surveyLink.id))
+        .returning();
+    } else {
+      const entryCode = invitation.entryCode || await invitationService.ensureEntryCode(invitation.id);
+      [surveyLink] = await db
+        .insert(eventSurveyLinks)
+        .values({
+          eventId,
+          invitationId: invitation.id,
+          guestId: guest.id,
+          tokenHash: entryCode,
+          scheduledAt: now,
+          sentAt: now,
+          eligibilityOverride: true,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!surveyLink) {
+        [surveyLink] = await db
+          .select()
+          .from(eventSurveyLinks)
+          .where(eq(eventSurveyLinks.invitationId, invitation.id))
+          .limit(1);
+      }
+    }
+    if (!surveyLink) throw new Error('Não foi possível gerar o link da pesquisa.');
+    if (surveyLink.submittedAt) {
+      throw Object.assign(new Error('Este convidado já respondeu à pesquisa.'), { statusCode: 409 });
+    }
+
+    await logAuditEvent(
+      eventId,
+      userId,
+      'SATISFACTION_SURVEY_EARLY_LINK_CREATED',
+      'event_survey_links',
+      surveyLink.id,
+      { guestName: guest.name, eligibilityOverride: true },
+      ipAddress
+    );
+
+    return {
+      guestName: guest.name,
+      surveyUrl: `${env.FRONTEND_URL}/avaliar/${surveyLink.tokenHash}`,
+      submitted: false,
+    };
+  }
+
   private async getServiceComments(eventId: number) {
     return db
       .select({
@@ -253,11 +365,11 @@ export class SatisfactionSurveyService {
         and(
           inArray(eventSurveyLinks.tokenHash, candidateHashes),
           sql`${eventSurveyLinks.sentAt} IS NOT NULL`,
-          sql`EXISTS (
-            SELECT 1 FROM event_checkins ec
-            WHERE ec.invitation_id = ${eventSurveyLinks.invitationId}
-              AND ec.result = 'VALIDO'
-          )`
+          sql`(${eventSurveyLinks.eligibilityOverride} = true OR EXISTS (
+              SELECT 1 FROM event_checkins ec
+              WHERE ec.invitation_id = ${eventSurveyLinks.invitationId}
+                AND ec.result = 'VALIDO'
+            ))`
         )
       )
       .limit(1);
@@ -289,11 +401,11 @@ export class SatisfactionSurveyService {
         and(
           inArray(eventSurveyLinks.tokenHash, candidateHashes),
           sql`${eventSurveyLinks.sentAt} IS NOT NULL`,
-          sql`EXISTS (
-            SELECT 1 FROM event_checkins ec
-            WHERE ec.invitation_id = ${eventSurveyLinks.invitationId}
-              AND ec.result = 'VALIDO'
-          )`
+          sql`(${eventSurveyLinks.eligibilityOverride} = true OR EXISTS (
+              SELECT 1 FROM event_checkins ec
+              WHERE ec.invitation_id = ${eventSurveyLinks.invitationId}
+                AND ec.result = 'VALIDO'
+            ))`
         )
       )
       .limit(1);

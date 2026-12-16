@@ -418,6 +418,7 @@ export const eventSurveyLinks = pgTable(
     tokenHash: varchar('token_hash', { length: 64 }).notNull(),
     scheduledAt: timestamp('scheduled_at', { withTimezone: true }).notNull(),
     sentAt: timestamp('sent_at', { withTimezone: true }),
+    eligibilityOverride: boolean('eligibility_override').default(false).notNull(),
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
