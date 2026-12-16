@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { eq, and, desc, sql, inArray, or } from 'drizzle-orm';
 import { db } from '../config/database.js';
-import { events, photos, Event, Photo, users, organizationMembers } from '../models/schema.js';
+import { eventMetricArchives, events, photos, Event, Photo, users, organizationMembers } from '../models/schema.js';
 import { validateEventInput } from '../utils/validators.js';
 import { generateQRCode } from '../utils/qrcode.js';
 import { env } from '../config/env.js';
@@ -12,6 +12,7 @@ import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { planService, PlanServiceError } from './plan.service.js';
 import { quotaService } from './quota.service.js';
 import { aiQuotaService } from './aiQuota.service.js';
+import { reportService } from './report.service.js';
 
 export interface CreateEventDTO {
   title: string;
@@ -530,8 +531,34 @@ export class EventService {
     if (!event) {
       throw new Error('Evento não encontrado.');
     }
+    const organizationId = event.organizationId ?? await planService.resolveEventOrganizationId(eventId);
+    if (!organizationId) throw new Error('Não foi possível identificar a organização do evento para arquivar suas métricas.');
+    const metrics = await reportService.getEventMetricsSnapshot(eventId);
 
     const deletedPhotos = await db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO organization_marketing_contacts (
+          organization_id, name, email, email_normalized, source_event_id, source_event_title
+        )
+        SELECT
+          ${organizationId}, left(trim(name), 255), left(trim(email), 255), lower(trim(email)), ${event.id}, ${event.title}
+        FROM event_guests
+        WHERE event_id = ${event.id} AND email IS NOT NULL AND trim(email) <> ''
+        ON CONFLICT (organization_id, email_normalized) DO UPDATE SET
+          name = EXCLUDED.name,
+          email = EXCLUDED.email,
+          source_event_id = EXCLUDED.source_event_id,
+          source_event_title = EXCLUDED.source_event_title,
+          updated_at = NOW()
+      `);
+      await tx.insert(eventMetricArchives).values({
+        organizationId,
+        sourceEventId: event.id,
+        eventTitle: event.title,
+        eventDate: event.endAt ?? event.endDate ?? event.startAt ?? event.startDate ?? event.eventDate,
+        category: event.category,
+        metrics,
+      }).onConflictDoNothing();
       const removed = await tx
         .delete(photos)
         .where(eq(photos.eventId, eventId))
@@ -545,16 +572,15 @@ export class EventService {
       return removed;
     });
 
-    const orgId = event.organizationId;
-    if (orgId) {
+    if (organizationId) {
       const freedBytes = deletedPhotos.reduce(
         (sum, photo) => sum + (Number(photo.fileSize) || 0) + (Number(photo.thumbnailSize) || 0),
         0
       );
       if (freedBytes > 0) {
-        await quotaService.releaseStorage(orgId, null, freedBytes);
+        await quotaService.releaseStorage(organizationId, null, freedBytes);
       }
-      await quotaService.recalculateUsage(orgId);
+      await quotaService.recalculateUsage(organizationId);
     }
 
     for (const photo of deletedPhotos) {
@@ -584,10 +610,36 @@ export class EventService {
     if (!event) {
       throw new Error('Evento não encontrado ou acesso não autorizado.');
     }
+    const organizationId = event.organizationId ?? await planService.resolveEventOrganizationId(eventId);
+    if (!organizationId) throw new Error('Não foi possível identificar a organização do evento para arquivar suas métricas.');
+    const metrics = await reportService.getEventMetricsSnapshot(eventId);
 
     // Photos are removed explicitly (not only through ON DELETE CASCADE), in the same transaction as
     // the event, so an event is never deleted while its photos stay behind
     const deletedPhotos = await db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO organization_marketing_contacts (
+          organization_id, name, email, email_normalized, source_event_id, source_event_title
+        )
+        SELECT
+          ${organizationId}, left(trim(name), 255), left(trim(email), 255), lower(trim(email)), ${event.id}, ${event.title}
+        FROM event_guests
+        WHERE event_id = ${event.id} AND email IS NOT NULL AND trim(email) <> ''
+        ON CONFLICT (organization_id, email_normalized) DO UPDATE SET
+          name = EXCLUDED.name,
+          email = EXCLUDED.email,
+          source_event_id = EXCLUDED.source_event_id,
+          source_event_title = EXCLUDED.source_event_title,
+          updated_at = NOW()
+      `);
+      await tx.insert(eventMetricArchives).values({
+        organizationId,
+        sourceEventId: event.id,
+        eventTitle: event.title,
+        eventDate: event.endAt ?? event.endDate ?? event.startAt ?? event.startDate ?? event.eventDate,
+        category: event.category,
+        metrics,
+      }).onConflictDoNothing();
       const removed = await tx
         .delete(photos)
         .where(eq(photos.eventId, eventId))
@@ -601,16 +653,15 @@ export class EventService {
       return removed;
     });
 
-    const orgId = event.organizationId;
-    if (orgId) {
+    if (organizationId) {
       const freedBytes = deletedPhotos.reduce(
         (sum, p) => sum + (Number(p.fileSize) || 0) + (Number(p.thumbnailSize) || 0),
         0
       );
       if (freedBytes > 0) {
-        await quotaService.releaseStorage(orgId, null, freedBytes);
+        await quotaService.releaseStorage(organizationId, null, freedBytes);
       }
-      await quotaService.recalculateUsage(orgId);
+      await quotaService.recalculateUsage(organizationId);
     }
 
     // Files kept outside the database (local disk) go after the commit; a leftover file is harmless,

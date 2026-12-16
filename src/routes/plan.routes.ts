@@ -4,6 +4,8 @@ import { planService } from '../services/plan.service.js';
 import { organizationService } from '../services/organization.service.js';
 import { quotaService } from '../services/quota.service.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
+import { reportService } from '../services/report.service.js';
+import { marketingService } from '../services/marketing.service.js';
 
 const router = Router();
 
@@ -28,6 +30,128 @@ router.get('/plans/me', authenticateToken, async (req: Request, res: Response, n
   try {
     const context = await planService.getAccountContextForUser(req.user!.id);
     res.status(200).json({ success: true, data: context });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/organizations/metrics', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const context = await planService.getAccountContextForUser(req.user!.id);
+    if (
+      context.organization.type !== 'company' ||
+      !context.plan.features.reports ||
+      !['owner', 'admin'].includes(context.organization.memberRole)
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'FEATURE_NOT_IN_PLAN',
+        error: 'As métricas consolidadas estão disponíveis para administradores de organizações empresariais com relatórios habilitados.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: await reportService.getOrganizationMetrics(context.organization.id),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/organizations/mailing', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const context = await planService.getAccountContextForUser(req.user!.id);
+    if (
+      context.organization.type !== 'company' ||
+      !context.plan.features.reports ||
+      !['owner', 'admin'].includes(context.organization.memberRole)
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'FEATURE_NOT_IN_PLAN',
+        error: 'A mala direta está disponível para administradores de organizações empresariais com relatórios habilitados.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: await marketingService.getOrganizationMailingDashboard(context.organization.id),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/organizations/campaigns', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const context = await planService.getAccountContextForUser(req.user!.id);
+    if (
+      context.organization.type !== 'company' ||
+      !context.plan.features.reports ||
+      !['owner', 'admin'].includes(context.organization.memberRole)
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'FEATURE_NOT_IN_PLAN',
+        error: 'O envio de campanhas está disponível para administradores de organizações empresariais com relatórios habilitados.',
+      });
+      return;
+    }
+
+    const subject = req.body?.subject;
+    const body = req.body?.body;
+    if (
+      typeof subject !== 'string' ||
+      !subject.trim() ||
+      subject.trim().length > 200 ||
+      typeof body !== 'string' ||
+      !body.trim() ||
+      body.trim().length > 5000
+    ) {
+      res.status(400).json({ success: false, error: 'Informe assunto e conteúdo válidos para a campanha.' });
+      return;
+    }
+
+    const campaign = await marketingService.sendCampaign(
+      context.organization.id,
+      req.user!.id,
+      subject,
+      body
+    );
+    await recordAudit({
+      ...auditContext(req),
+      action: 'MARKETING_CAMPAIGN_SEND',
+      entityType: 'marketing_campaign',
+      entityId: campaign.id,
+      description: `Campanha enviada para ${campaign.sentCount} de ${campaign.recipientCount} contato(s)`,
+      metadata: {
+        organizationId: context.organization.id,
+        status: campaign.status,
+        recipientCount: campaign.recipientCount,
+        sentCount: campaign.sentCount,
+        failedCount: campaign.failedCount,
+        skippedCount: campaign.skippedCount,
+      },
+    });
+    res.status(200).json({ success: true, data: campaign });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/marketing/unsubscribe/:contactId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const contactId = Number(req.params.contactId);
+    const token = typeof req.body?.token === 'string' ? req.body.token : '';
+    if (!Number.isSafeInteger(contactId) || contactId <= 0 || !token) {
+      res.status(404).json({ success: false, error: 'Link de cancelamento inválido ou expirado.' });
+      return;
+    }
+    await marketingService.unsubscribe(contactId, token);
+    res.status(200).json({ success: true, message: 'Inscrição cancelada com sucesso.' });
   } catch (error) {
     next(error);
   }

@@ -110,7 +110,7 @@ export async function processExpiredEventRetention(now: Date = new Date()): Prom
       const message =
         `O evento "${event.title}" será excluído automaticamente em ${daysRemaining} dia(s), ` +
         `em ${deletionAt.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}. ` +
-        'Baixe todas as fotos e dados necessários antes da exclusão.';
+        'Baixe as fotos e os dados operacionais necessários antes da exclusão; métricas agregadas e contatos com e-mail serão preservados na organização.';
 
       for (const recipient of recipients) {
         await db.insert(notifications).values({

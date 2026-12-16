@@ -10,6 +10,7 @@ import {
 import { guestService } from '../services/guest.service.js';
 import { invitationService } from '../services/invitation.service.js';
 import { deliveryService } from '../services/delivery.service.js';
+import { marketingService } from '../services/marketing.service.js';
 import { checkinService } from '../services/checkin.service.js';
 import { staffAccessService } from '../services/staffAccess.service.js';
 import { reportService } from '../services/report.service.js';
@@ -572,6 +573,27 @@ router.get('/invitations/public/:token', async (req: Request, res: Response, nex
       success: true,
       data,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/invitations/public/:token/marketing-consent', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const optedIn = req.body?.optedIn;
+    if (typeof optedIn !== 'boolean') {
+      res.status(400).json({ success: false, error: 'Informe uma preferência de consentimento válida.' });
+      return;
+    }
+
+    const invitationId = await invitationService.findInvitationIdByToken(String(req.params.token ?? ''));
+    if (!invitationId) {
+      res.status(404).json({ success: false, error: 'Convite não encontrado ou inválido.' });
+      return;
+    }
+
+    const data = await marketingService.setConsentForInvitation(invitationId, optedIn);
+    res.status(200).json({ success: true, data });
   } catch (error) {
     next(error);
   }

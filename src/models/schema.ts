@@ -769,6 +769,107 @@ export const organizations = pgTable(
   ]
 );
 
+export interface EventMetricsSnapshot {
+  totalGuests: number;
+  totalInvitations: number;
+  sentEmail: number;
+  sentWhatsApp: number;
+  pendingDeliveries: number;
+  failedDeliveries: number;
+  totalCheckins: number;
+  absentGuests: number;
+  attendanceRate: number;
+  categoryBreakdown: Array<{ category: string; total: number; present: number }>;
+  satisfaction: {
+    totalResponses: number;
+    ratings: Array<{ criterionId: number; title: string; average: number; count: number }>;
+    comments: Array<{ service: string | null; comment: string; submittedAt: string }>;
+  };
+}
+
+export const eventMetricArchives = pgTable(
+  'event_metric_archives',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    sourceEventId: integer('source_event_id').notNull().unique(),
+    eventTitle: varchar('event_title', { length: 255 }).notNull(),
+    eventDate: timestamp('event_date', { withTimezone: true }),
+    category: varchar('category', { length: 100 }),
+    metrics: jsonb('metrics').$type<EventMetricsSnapshot>().notNull(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('event_metric_archives_org_archived_idx').on(table.organizationId, table.archivedAt),
+  ]
+);
+
+export const organizationMarketingContacts = pgTable(
+  'organization_marketing_contacts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 255 }).notNull(),
+    email: varchar('email', { length: 255 }).notNull(),
+    emailNormalized: varchar('email_normalized', { length: 255 }).notNull(),
+    marketingConsent: boolean('marketing_consent').default(false).notNull(),
+    consentUpdatedAt: timestamp('consent_updated_at', { withTimezone: true }),
+    sourceEventId: integer('source_event_id'),
+    sourceEventTitle: varchar('source_event_title', { length: 255 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('organization_marketing_contacts_org_email_idx').on(table.organizationId, table.emailNormalized),
+    index('organization_marketing_contacts_consent_idx').on(table.organizationId, table.marketingConsent),
+  ]
+);
+
+export const marketingCampaigns = pgTable(
+  'marketing_campaigns',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    subject: varchar('subject', { length: 200 }).notNull(),
+    body: text('body').notNull(),
+    status: varchar('status', { length: 20 }).default('sending').notNull(),
+    recipientCount: integer('recipient_count').default(0).notNull(),
+    sentCount: integer('sent_count').default(0).notNull(),
+    failedCount: integer('failed_count').default(0).notNull(),
+    skippedCount: integer('skipped_count').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [index('marketing_campaigns_org_created_idx').on(table.organizationId, table.createdAt)]
+);
+
+export const marketingCampaignDeliveries = pgTable(
+  'marketing_campaign_deliveries',
+  {
+    id: serial('id').primaryKey(),
+    campaignId: integer('campaign_id')
+      .notNull()
+      .references(() => marketingCampaigns.id, { onDelete: 'cascade' }),
+    emailNormalized: varchar('email_normalized', { length: 255 }).notNull(),
+    email: varchar('email', { length: 255 }).notNull(),
+    status: varchar('status', { length: 20 }).default('pending').notNull(),
+    errorMessage: text('error_message'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('marketing_campaign_deliveries_campaign_email_idx').on(table.campaignId, table.emailNormalized),
+    index('marketing_campaign_deliveries_campaign_status_idx').on(table.campaignId, table.status),
+  ]
+);
+
 // Organization Members — team roles inside an event company workspace
 export const organizationMembers = pgTable(
   'organization_members',

@@ -1,11 +1,17 @@
 import { db } from '../config/database.js';
 import {
+  eventMetricArchives,
   events,
   eventGuests,
   eventInvitations,
   eventCheckins,
   eventReaders,
   invitationDeliveries,
+  eventSurveyCriteria,
+  eventSurveyLinks,
+  eventSurveyRatings,
+  eventSurveyResponses,
+  EventMetricsSnapshot,
   users,
 } from '../models/schema.js';
 import { eq, and, sql, desc } from 'drizzle-orm';
@@ -30,6 +36,16 @@ export interface DashboardMetrics {
     result: string;
   }>;
   categoryBreakdown: Array<{ category: string; total: number; present: number }>;
+}
+
+export interface OrganizationEventMetrics {
+  eventId: number;
+  title: string;
+  category: string | null;
+  eventDate: Date | null;
+  archivedAt: Date | null;
+  deleted: boolean;
+  metrics: EventMetricsSnapshot;
 }
 
 export class ReportService {
@@ -150,6 +166,176 @@ export class ReportService {
       recentCheckins: recentCheckinsRows,
       categoryBreakdown,
     };
+  }
+
+  async getEventMetricsSnapshot(eventId: number): Promise<EventMetricsSnapshot> {
+    const dashboard = await this.getDashboardMetrics(eventId);
+    const [responseCount] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(eventSurveyResponses)
+      .innerJoin(eventSurveyLinks, eq(eventSurveyLinks.id, eventSurveyResponses.surveyLinkId))
+      .where(eq(eventSurveyLinks.eventId, eventId));
+
+    const ratings = await db
+      .select({
+        criterionId: eventSurveyCriteria.id,
+        title: eventSurveyCriteria.title,
+        average: sql<number>`coalesce(avg(${eventSurveyRatings.rating}), 0)::float`,
+        count: sql<number>`count(${eventSurveyRatings.id})::int`,
+      })
+      .from(eventSurveyCriteria)
+      .leftJoin(eventSurveyRatings, eq(eventSurveyRatings.criterionId, eventSurveyCriteria.id))
+      .where(eq(eventSurveyCriteria.eventId, eventId))
+      .groupBy(eventSurveyCriteria.id)
+      .orderBy(eventSurveyCriteria.position, eventSurveyCriteria.id);
+
+    const generalComments = await db
+      .select({
+        comment: eventSurveyResponses.comment,
+        submittedAt: eventSurveyResponses.submittedAt,
+      })
+      .from(eventSurveyResponses)
+      .innerJoin(eventSurveyLinks, eq(eventSurveyLinks.id, eventSurveyResponses.surveyLinkId))
+      .where(and(
+        eq(eventSurveyLinks.eventId, eventId),
+        sql`${eventSurveyResponses.comment} IS NOT NULL AND ${eventSurveyResponses.comment} <> ''`
+      ))
+      .orderBy(desc(eventSurveyResponses.submittedAt))
+      .limit(50);
+
+    const serviceComments = await db
+      .select({
+        service: eventSurveyCriteria.title,
+        comment: eventSurveyRatings.comment,
+        submittedAt: eventSurveyResponses.submittedAt,
+      })
+      .from(eventSurveyRatings)
+      .innerJoin(eventSurveyCriteria, eq(eventSurveyCriteria.id, eventSurveyRatings.criterionId))
+      .innerJoin(eventSurveyResponses, eq(eventSurveyResponses.id, eventSurveyRatings.responseId))
+      .innerJoin(eventSurveyLinks, eq(eventSurveyLinks.id, eventSurveyResponses.surveyLinkId))
+      .where(and(
+        eq(eventSurveyLinks.eventId, eventId),
+        sql`${eventSurveyRatings.comment} IS NOT NULL AND ${eventSurveyRatings.comment} <> ''`
+      ))
+      .orderBy(desc(eventSurveyResponses.submittedAt))
+      .limit(50);
+
+    const comments = [
+      ...generalComments.map((row) => ({
+        service: null,
+        comment: row.comment ?? '',
+        submittedAt: row.submittedAt.toISOString(),
+      })),
+      ...serviceComments.map((row) => ({
+        service: row.service,
+        comment: row.comment ?? '',
+        submittedAt: row.submittedAt.toISOString(),
+      })),
+    ].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).slice(0, 50);
+
+    return {
+      totalGuests: dashboard.totalGuests,
+      totalInvitations: dashboard.totalInvitations,
+      sentEmail: dashboard.sentEmail,
+      sentWhatsApp: dashboard.sentWhatsApp,
+      pendingDeliveries: dashboard.pendingDeliveries,
+      failedDeliveries: dashboard.failedDeliveries,
+      totalCheckins: dashboard.totalCheckins,
+      absentGuests: dashboard.absentGuests,
+      attendanceRate: dashboard.attendanceRate,
+      categoryBreakdown: dashboard.categoryBreakdown,
+      satisfaction: {
+        totalResponses: Number(responseCount?.count ?? 0),
+        ratings: ratings.map((rating) => ({
+          criterionId: rating.criterionId,
+          title: rating.title,
+          average: Number(rating.average),
+          count: Number(rating.count),
+        })),
+        comments,
+      },
+    };
+  }
+
+  async getOrganizationMetrics(organizationId: number) {
+    const activeEvents = await db
+      .select({
+        id: events.id,
+        title: events.title,
+        category: events.category,
+        eventDate: sql<Date | null>`coalesce(${events.endAt}, ${events.endDate}, ${events.startAt}, ${events.startDate}, ${events.eventDate})`,
+      })
+      .from(events)
+      .where(eq(events.organizationId, organizationId));
+
+    const archives = await db
+      .select()
+      .from(eventMetricArchives)
+      .where(eq(eventMetricArchives.organizationId, organizationId));
+
+    const liveMetrics: OrganizationEventMetrics[] = await Promise.all(
+      activeEvents.map(async (event) => ({
+        eventId: event.id,
+        title: event.title,
+        category: event.category,
+        eventDate: event.eventDate,
+        archivedAt: null,
+        deleted: false,
+        metrics: await this.getEventMetricsSnapshot(event.id),
+      }))
+    );
+    const archivedMetrics: OrganizationEventMetrics[] = archives.map((archive) => ({
+      eventId: archive.sourceEventId,
+      title: archive.eventTitle,
+      category: archive.category,
+      eventDate: archive.eventDate,
+      archivedAt: archive.archivedAt,
+      deleted: true,
+      metrics: archive.metrics,
+    }));
+
+    const eventMetrics = [...liveMetrics, ...archivedMetrics].sort((a, b) => {
+      const aDate = a.eventDate?.getTime() ?? a.archivedAt?.getTime() ?? 0;
+      const bDate = b.eventDate?.getTime() ?? b.archivedAt?.getTime() ?? 0;
+      return bDate - aDate;
+    });
+    let ratingTotal = 0;
+    let ratingCount = 0;
+    const totals = eventMetrics.reduce(
+      (sum, event) => {
+        const metrics = event.metrics;
+        sum.totalGuests += metrics.totalGuests;
+        sum.totalInvitations += metrics.totalInvitations;
+        sum.totalCheckins += metrics.totalCheckins;
+        sum.absentGuests += metrics.absentGuests;
+        sum.sentEmail += metrics.sentEmail;
+        sum.sentWhatsApp += metrics.sentWhatsApp;
+        sum.surveyResponses += metrics.satisfaction.totalResponses;
+        for (const rating of metrics.satisfaction.ratings) {
+          ratingTotal += rating.average * rating.count;
+          ratingCount += rating.count;
+        }
+        return sum;
+      },
+      {
+        eventCount: eventMetrics.length,
+        totalGuests: 0,
+        totalInvitations: 0,
+        totalCheckins: 0,
+        absentGuests: 0,
+        sentEmail: 0,
+        sentWhatsApp: 0,
+        surveyResponses: 0,
+        attendanceRate: 0,
+        satisfactionAverage: 0,
+      }
+    );
+    totals.attendanceRate = totals.totalGuests
+      ? Math.round((totals.totalCheckins / totals.totalGuests) * 100)
+      : 0;
+    totals.satisfactionAverage = ratingCount ? Number((ratingTotal / ratingCount).toFixed(2)) : 0;
+
+    return { totals, events: eventMetrics };
   }
 
   /**

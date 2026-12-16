@@ -4,6 +4,7 @@ import {
   eventInvitations,
   events,
   eventGuests,
+  organizationMarketingContacts,
   EventInvitation,
   EventGuest,
   Event,
@@ -15,6 +16,7 @@ import { logAuditEvent } from './audit.service.js';
 import { isEventOver } from '../utils/eventWindow.js';
 import PDFDocument from 'pdfkit';
 import { isUniqueViolation } from '../utils/dbErrors.js';
+import { planService } from './plan.service.js';
 
 export interface IssuedInvitation {
   id: number;
@@ -416,6 +418,17 @@ export class InvitationService {
 
     const { invitation, guest, event } = rows[0];
     const entryCode = await this.ensureEntryCode(invitation.id);
+    const organizationId = event.organizationId ?? await planService.resolveEventOrganizationId(event.id);
+    const [marketingContact] = guest.email && organizationId
+      ? await db
+          .select({ marketingConsent: organizationMarketingContacts.marketingConsent })
+          .from(organizationMarketingContacts)
+          .where(and(
+            eq(organizationMarketingContacts.organizationId, organizationId),
+            eq(organizationMarketingContacts.emailNormalized, guest.email.trim().toLowerCase())
+          ))
+          .limit(1)
+      : [];
 
     const qrCodeUrl = await generateQRCode(entryCode);
 
@@ -436,6 +449,8 @@ export class InvitationService {
         name: guest.name,
         category: guest.category,
       },
+      marketingConsent: Boolean(marketingContact?.marketingConsent),
+      canOptIntoMarketing: Boolean(guest.email),
       event: {
         id: event.id,
         uuid: event.uuid,
