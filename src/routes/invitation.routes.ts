@@ -569,9 +569,19 @@ router.get('/invitations/public/:token', async (req: Request, res: Response, nex
       return;
     }
 
+    const responseData = data.invitation.entryCode
+      ? data
+      : {
+          ...data,
+          invitation: {
+            ...data.invitation,
+            entryCode: await invitationService.ensureEntryCode(data.invitation.id),
+          },
+        };
+
     res.status(200).json({
       success: true,
-      data,
+      data: responseData,
     });
   } catch (error) {
     next(error);

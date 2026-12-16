@@ -208,19 +208,42 @@ describe('Módulo de Convites com QR Code', () => {
 
     it('retorna dados do convite para token válido (200)', async () => {
       vi.spyOn(invitationService, 'getPublicInvitation').mockResolvedValueOnce({
-        id: 5,
-        guestName: 'João Silva',
-        eventName: 'Casamento',
-        status: 'pending',
-        qrCodeDataUrl: 'data:image/png;base64,mock',
+        invitation: {
+          id: 5,
+          entryCode: '',
+          status: 'pending',
+          maxEntries: 1,
+          usedEntries: 0,
+          validFrom: null,
+          validUntil: null,
+          issuedAt: null,
+          qrCodeUrl: 'data:image/png;base64,mock',
+        },
+        guest: { id: 1, name: 'João Silva', category: 'Convidado' },
+        event: {
+          id: 10,
+          uuid: 'event-uuid',
+          title: 'Casamento',
+          description: null,
+          category: null,
+          startAt: null,
+          endAt: null,
+          location: null,
+          coverImage: null,
+          backgroundImage: null,
+        },
+        marketingConsent: false,
+        canOptIntoMarketing: false,
       } as never);
+      vi.spyOn(invitationService, 'ensureEntryCode').mockResolvedValueOnce('ABCD2345');
 
       const res = await request(app)
         .get('/api/invitations/public/validtoken123');
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.data).toHaveProperty('guestName', 'João Silva');
+      expect(res.body.data.guest).toHaveProperty('name', 'João Silva');
+      expect(res.body.data.invitation).toHaveProperty('entryCode', 'ABCD2345');
     });
   });
 
