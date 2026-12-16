@@ -114,6 +114,7 @@ export const events = pgTable(
     requirePhotoApproval: boolean('require_photo_approval').default(false).notNull(),
     // Guests can leave messages on the event wall (shown on the Telão)
     enableMessageWall: boolean('enable_message_wall').default(false).notNull(),
+    satisfactionSurveyConfigured: boolean('satisfaction_survey_configured').default(false).notNull(),
     // Owner's QR code / table card design (null until saved for the first time)
     qrCustomization: jsonb('qr_customization').$type<QRCustomization>(),
     photoCount: integer('photo_count').default(0).notNull(),
@@ -473,6 +474,7 @@ export const eventSurveyRatings = pgTable(
       .notNull()
       .references(() => eventSurveyCriteria.id, { onDelete: 'cascade' }),
     rating: integer('rating').notNull(),
+    comment: text('comment'),
   },
   (table) => [
     uniqueIndex('event_survey_ratings_response_criterion_idx').on(table.responseId, table.criterionId),

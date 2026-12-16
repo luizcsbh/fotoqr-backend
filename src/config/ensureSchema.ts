@@ -227,6 +227,9 @@ export async function ensureSchema(): Promise<void> {
 
   try {
     await db.execute(sql.raw(`
+      ALTER TABLE events
+        ADD COLUMN IF NOT EXISTS satisfaction_survey_configured BOOLEAN NOT NULL DEFAULT false;
+
       CREATE TABLE IF NOT EXISTS event_survey_criteria (
         id SERIAL PRIMARY KEY,
         event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -282,8 +285,10 @@ export async function ensureSchema(): Promise<void> {
         id SERIAL PRIMARY KEY,
         response_id INTEGER NOT NULL REFERENCES event_survey_responses(id) ON DELETE CASCADE,
         criterion_id INTEGER NOT NULL REFERENCES event_survey_criteria(id) ON DELETE CASCADE,
-        rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5)
+        rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        comment TEXT
       );
+      ALTER TABLE event_survey_ratings ADD COLUMN IF NOT EXISTS comment TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS event_survey_ratings_response_criterion_idx
         ON event_survey_ratings(response_id, criterion_id);
       CREATE INDEX IF NOT EXISTS event_survey_ratings_criterion_idx ON event_survey_ratings(criterion_id);

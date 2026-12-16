@@ -91,6 +91,12 @@ export class SatisfactionSurveyService {
     await this.ensureEligibleEvent(eventId);
     await this.ensureDefaultCriteria(eventId);
 
+    const [event] = await db
+      .select({ configured: events.satisfactionSurveyConfigured })
+      .from(events)
+      .where(eq(events.id, eventId))
+      .limit(1);
+
     const criteria = await db
       .select()
       .from(eventSurveyCriteria)
@@ -139,6 +145,7 @@ export class SatisfactionSurveyService {
       .groupBy(eventSurveyDeliveries.status);
 
     return {
+      configured: Boolean(event?.configured),
       criteria,
       results: {
         totalResponses: Number(total[0]?.count ?? 0),
@@ -146,6 +153,7 @@ export class SatisfactionSurveyService {
           status: status.status,
           count: Number(status.count),
         })),
+        serviceComments: await this.getServiceComments(eventId),
         ratings: ratings.map((rating) => ({
           ...rating,
           average: Number(rating.average),
@@ -154,6 +162,26 @@ export class SatisfactionSurveyService {
         comments,
       },
     };
+  }
+
+  private async getServiceComments(eventId: number) {
+    return db
+      .select({
+        criterionId: eventSurveyCriteria.id,
+        title: eventSurveyCriteria.title,
+        comment: eventSurveyRatings.comment,
+        submittedAt: eventSurveyResponses.submittedAt,
+      })
+      .from(eventSurveyRatings)
+      .innerJoin(eventSurveyCriteria, eq(eventSurveyCriteria.id, eventSurveyRatings.criterionId))
+      .innerJoin(eventSurveyResponses, eq(eventSurveyResponses.id, eventSurveyRatings.responseId))
+      .innerJoin(eventSurveyLinks, eq(eventSurveyLinks.id, eventSurveyResponses.surveyLinkId))
+      .where(and(
+        eq(eventSurveyLinks.eventId, eventId),
+        sql`${eventSurveyRatings.comment} IS NOT NULL AND ${eventSurveyRatings.comment} <> ''`
+      ))
+      .orderBy(sql`${eventSurveyResponses.submittedAt} DESC`)
+      .limit(50);
   }
 
   async updateCriteria(eventId: number, input: Array<{ id?: number; title: string; active: boolean }>) {
@@ -176,20 +204,39 @@ export class SatisfactionSurveyService {
       throw Object.assign(new Error('Não é possível cadastrar serviços com nomes repetidos.'), { statusCode: 400 });
     }
 
-    for (let position = 0; position < normalized.length; position++) {
-      const criterion = normalized[position];
-      if (criterion.id) {
-        await db
-          .update(eventSurveyCriteria)
-          .set({ title: criterion.title, active: criterion.active, position })
-          .where(and(eq(eventSurveyCriteria.id, criterion.id), eq(eventSurveyCriteria.eventId, eventId)));
-      } else {
-        await db
-          .insert(eventSurveyCriteria)
-          .values({ eventId, title: criterion.title, active: criterion.active, position })
-          .onConflictDoNothing();
-      }
+    const existingCriteria = await db
+      .select({ id: eventSurveyCriteria.id })
+      .from(eventSurveyCriteria)
+      .where(eq(eventSurveyCriteria.eventId, eventId));
+    const existingIds = new Set(existingCriteria.map((criterion) => criterion.id));
+    const submittedIds = normalized.flatMap((criterion) => criterion.id === undefined ? [] : [criterion.id]);
+    if (
+      new Set(submittedIds).size !== submittedIds.length ||
+      submittedIds.some((id) => !existingIds.has(id))
+    ) {
+      throw Object.assign(new Error('A lista de serviços contém identificadores inválidos.'), { statusCode: 400 });
     }
+
+    await db.transaction(async (tx) => {
+      for (let position = 0; position < normalized.length; position++) {
+        const criterion = normalized[position];
+        if (criterion.id) {
+          await tx
+            .update(eventSurveyCriteria)
+            .set({ title: criterion.title, active: criterion.active, position })
+            .where(and(eq(eventSurveyCriteria.id, criterion.id), eq(eventSurveyCriteria.eventId, eventId)));
+        } else {
+          await tx
+            .insert(eventSurveyCriteria)
+            .values({ eventId, title: criterion.title, active: criterion.active, position })
+            .onConflictDoNothing();
+        }
+      }
+      await tx
+        .update(events)
+        .set({ satisfactionSurveyConfigured: true, updatedAt: new Date() })
+        .where(eq(events.id, eventId));
+    });
     return this.getOwnerSurvey(eventId);
   }
 
@@ -229,7 +276,11 @@ export class SatisfactionSurveyService {
     };
   }
 
-  async submitPublicSurvey(token: string, ratings: Array<{ criterionId: number; rating: number }>, comment?: string) {
+  async submitPublicSurvey(
+    token: string,
+    ratings: Array<{ criterionId: number; rating: number; comment?: string }>,
+    comment?: string
+  ) {
     const candidateHashes = this.tokenCandidates(token);
     const [link] = await db
       .select()
@@ -263,7 +314,12 @@ export class SatisfactionSurveyService {
       ratings.length !== criterionIds.length ||
       new Set(ratingIds).size !== ratingIds.length ||
       criterionIds.some((id) => !ratingIds.includes(id)) ||
-      ratings.some((rating) => !Number.isInteger(rating.rating) || rating.rating < 1 || rating.rating > 5)
+      ratings.some((rating) =>
+        !Number.isInteger(rating.rating) ||
+        rating.rating < 1 ||
+        rating.rating > 5 ||
+        (rating.comment !== undefined && (typeof rating.comment !== 'string' || rating.comment.length > 1000))
+      )
     ) {
       throw Object.assign(new Error('Informe uma nota de 1 a 5 estrelas para cada serviço avaliado.'), { statusCode: 400 });
     }
@@ -290,6 +346,7 @@ export class SatisfactionSurveyService {
           responseId: response.id,
           criterionId: rating.criterionId,
           rating: rating.rating,
+          comment: rating.comment?.trim() || null,
         }))
       );
     });
@@ -322,6 +379,7 @@ export class SatisfactionSurveyService {
           and(
             eq(invitationDeliveries.status, 'sent'),
             eq(eventCheckins.result, 'VALIDO'),
+            eq(events.satisfactionSurveyConfigured, true),
             sql`coalesce(${events.endAt}, ${events.endDate}, ${events.startAt}, ${events.startDate}, ${events.eventDate}) + interval '5 days' <= ${now}`,
             sql`NOT EXISTS (
               SELECT 1
