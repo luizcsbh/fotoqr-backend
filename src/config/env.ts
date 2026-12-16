@@ -28,6 +28,8 @@ export interface EnvConfig {
   // WhatsApp Cloud API — optional; falls back to log-only mode when absent
   WHATSAPP_API_TOKEN: string | undefined;
   WHATSAPP_PHONE_NUMBER_ID: string | undefined;
+  // Approved WhatsApp template with body variables for guest name, event title and survey link
+  WHATSAPP_SURVEY_TEMPLATE: string;
   // Super Admin (Full access to all created events)
   SUPER_ADMIN_EMAIL: string | undefined;
   SUPER_ADMIN_PASSWORD: string | undefined;
@@ -68,6 +70,7 @@ export const env: EnvConfig = {
   // WhatsApp Cloud API
   WHATSAPP_API_TOKEN: process.env.WHATSAPP_API_TOKEN || undefined,
   WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID || undefined,
+  WHATSAPP_SURVEY_TEMPLATE: process.env.WHATSAPP_SURVEY_TEMPLATE || 'event_satisfaction_survey',
   // Super Admin
   SUPER_ADMIN_EMAIL: process.env.SUPER_ADMIN_EMAIL || undefined,
   SUPER_ADMIN_PASSWORD: process.env.SUPER_ADMIN_PASSWORD || undefined,

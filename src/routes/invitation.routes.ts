@@ -394,6 +394,7 @@ router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requ
         guestPhone: eventGuests.phone,
         guestCategory: eventGuests.category,
         tokenHash: eventInvitations.tokenHash,
+        entryCode: eventInvitations.entryCode,
         status: eventInvitations.status,
         maxEntries: eventInvitations.maxEntries,
         usedEntries: eventInvitations.usedEntries,
@@ -406,10 +407,20 @@ router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requ
       .innerJoin(eventGuests, eq(eventInvitations.guestId, eventGuests.id))
       .where(eq(eventInvitations.eventId, eventId))
       .orderBy(desc(eventInvitations.createdAt));
+    const invitationsWithCodes = [];
+    for (let offset = 0; offset < list.length; offset += 25) {
+      const batch = await Promise.all(
+        list.slice(offset, offset + 25).map(async (invitation) => ({
+          ...invitation,
+          entryCode: invitation.entryCode || (await invitationService.ensureEntryCode(invitation.id)),
+        }))
+      );
+      invitationsWithCodes.push(...batch);
+    }
 
     res.status(200).json({
       success: true,
-      data: list,
+      data: invitationsWithCodes,
     });
   } catch (error) {
     next(error);

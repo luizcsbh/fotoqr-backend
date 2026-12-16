@@ -81,7 +81,7 @@ export class CheckinService {
       cleanToken = parts[parts.length - 1].split('?')[0].split('#')[0].trim();
     }
 
-    // The QR code carries either the raw token or its stored hash (both 64 hex chars): match both
+    // Keep accepting existing long invitation links while allowing the short manual entry code.
     const rawCandidate = cleanToken.toLowerCase();
     const hashedCandidate = this.hashToken(cleanToken);
 
@@ -89,7 +89,10 @@ export class CheckinService {
     return await db.transaction(async (tx) => {
       // 1. Lock the invitation row for update
       const lockedRows = await tx.execute(
-        sql`SELECT * FROM event_invitations WHERE token_hash IN (${rawCandidate}, ${hashedCandidate}) LIMIT 1 FOR UPDATE`
+        sql`SELECT * FROM event_invitations
+            WHERE token_hash IN (${rawCandidate}, ${hashedCandidate})
+               OR entry_code = ${cleanToken.toUpperCase()}
+            LIMIT 1 FOR UPDATE`
       );
 
       const invitation = (lockedRows.rows ? lockedRows.rows[0] : (lockedRows as any)[0]) as any;

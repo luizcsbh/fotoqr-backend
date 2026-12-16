@@ -109,6 +109,11 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         photoCount: event.photoCount,
         storageBytesUsed: event.storageBytesUsed,
         hideAds: Boolean(eventCtx?.plan.features.hideAds),
+        satisfactionEnabled: Boolean(
+          eventCtx?.organization.type === 'company' &&
+          eventCtx.plan.features.invitations &&
+          ['active', 'manual_grant'].includes(eventCtx.subscription.status)
+        ),
         publicUrl: event.publicUrl,
         qrCodeUrl: event.qrCodeUrl,
         createdAt: event.createdAt,

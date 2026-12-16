@@ -135,6 +135,10 @@ describe('Módulo de Convites com QR Code', () => {
   // 3. Geração de Convites com QR Code
   // -------------------------------------------------------------------------
   describe('3. Geração de Convites com QR Code', () => {
+    it('gera código curto de portaria com 8 caracteres legíveis', () => {
+      expect(invitationService.generateEntryCode()).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+    });
+
     it('gera convite individual — retorna 201 com rawToken e qrCodeUrl', async () => {
       vi.spyOn(invitationService, 'createInvitation').mockResolvedValueOnce({
         id: 5,

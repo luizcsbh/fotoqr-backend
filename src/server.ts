@@ -6,6 +6,7 @@ import { ensureSchema } from './config/ensureSchema.js';
 import { logModerationStatus } from './services/moderation.service.js';
 import { startModerationRetryJob } from './services/moderationRetry.service.js';
 import { startEventRetentionJob } from './services/eventRetention.service.js';
+import { startSatisfactionSurveyJob } from './services/satisfactionSurvey.service.js';
 
 async function startServer() {
   const app = createApp();
@@ -33,6 +34,7 @@ async function startServer() {
   logModerationStatus();
   startModerationRetryJob();
   startEventRetentionJob();
+  startSatisfactionSurveyJob();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     logger.info(`Servidor FotoQREventos rodando com sucesso na porta ${PORT} em 0.0.0.0`);

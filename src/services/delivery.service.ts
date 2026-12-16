@@ -165,7 +165,14 @@ export class DeliveryService {
   /**
    * Generates responsive HTML email for an invitation.
    */
-  generateEmailHtml(rawGuestName: string, rawEventTitle: string, rawInviteUrl: string, eventDate?: Date | null, rawLocation?: string | null): string {
+  generateEmailHtml(
+    rawGuestName: string,
+    rawEventTitle: string,
+    rawInviteUrl: string,
+    eventDate?: Date | null,
+    rawLocation?: string | null,
+    rawEntryCode?: string
+  ): string {
     const formattedDate = eventDate
       ? new Date(eventDate).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
       : 'A definir';
@@ -174,6 +181,7 @@ export class DeliveryService {
     const eventTitle = escapeHtml(rawEventTitle);
     const inviteUrl = escapeHtml(rawInviteUrl);
     const location = rawLocation ? escapeHtml(rawLocation) : null;
+    const entryCode = rawEntryCode ? escapeHtml(rawEntryCode) : null;
 
     return `
       <!DOCTYPE html>
@@ -208,6 +216,7 @@ export class DeliveryService {
               <p style="font-size: 13px; color: #94a3b8; text-align: center; margin: 0;">
                 Apresente o QR Code na tela do seu celular no momento do check-in.
               </p>
+              ${entryCode ? `<p style="font-size: 15px; color: #334155; text-align: center; margin-top: 16px;"><strong>Código curto para digitar na portaria:</strong> <span style="font-family: monospace; letter-spacing: 2px;">${entryCode}</span></p>` : ''}
             </td>
           </tr>
           <tr>
@@ -253,13 +262,15 @@ export class DeliveryService {
       throw new Error(`O convidado ${guest.name} não possui e-mail cadastrado.`);
     }
 
+    const entryCode = invitation.entryCode || (await invitationService.ensureEntryCode(invitation.id));
     const inviteUrl = `${env.FRONTEND_URL}/convite/${invitation.tokenHash}`;
     const html = this.generateEmailHtml(
       guest.name,
       event.title,
       inviteUrl,
       event.startAt || event.startDate || event.eventDate,
-      event.location
+      event.location,
+      entryCode
     );
 
     const [deliveryRecord] = await db
@@ -363,6 +374,7 @@ export class DeliveryService {
       throw new Error(`O convidado ${guest.name} não possui telefone cadastrado.`);
     }
 
+    const entryCode = invitation.entryCode || (await invitationService.ensureEntryCode(invitation.id));
     const inviteUrl = `${env.FRONTEND_URL}/convite/${invitation.tokenHash}`;
     const destination = guest.phone.replace(/\D/g, '');
 
@@ -398,7 +410,7 @@ export class DeliveryService {
             type: 'text',
             text: {
               preview_url: true,
-              body: `Olá ${guest.name}! Você recebeu seu convite para *${event.title}*.\n\nAcesse seu QR Code individual de entrada pelo link seguro:\n${inviteUrl}`,
+              body: `Olá ${guest.name}! Você recebeu seu convite para *${event.title}*.\n\nAcesse seu QR Code individual de entrada pelo link seguro:\n${inviteUrl}\n\nSe precisar digitar na portaria, use o código: *${entryCode}*`,
             },
           }),
         });

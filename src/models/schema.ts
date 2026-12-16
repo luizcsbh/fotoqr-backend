@@ -248,7 +248,8 @@ export const eventInvitations = pgTable(
     guestId: integer('guest_id')
       .notNull()
       .references(() => eventGuests.id, { onDelete: 'cascade' }),
-    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+    entryCode: varchar('entry_code', { length: 8 }),
     status: varchar('status', { length: 50 }).default('pending').notNull(),
     maxEntries: integer('max_entries').default(1).notNull(),
     usedEntries: integer('used_entries').default(0).notNull(),
@@ -261,6 +262,7 @@ export const eventInvitations = pgTable(
   },
   (table) => [
     uniqueIndex('event_invitations_token_hash_idx').on(table.tokenHash),
+    uniqueIndex('event_invitations_entry_code_idx').on(table.entryCode),
     index('event_invitations_event_id_idx').on(table.eventId),
     index('event_invitations_guest_id_idx').on(table.guestId),
     index('event_invitations_status_idx').on(table.status),
@@ -378,6 +380,103 @@ export const invitationDeliveries = pgTable(
   (table) => [
     index('invitation_deliveries_invitation_id_idx').on(table.invitationId),
     index('invitation_deliveries_channel_status_idx').on(table.channel, table.status),
+  ]
+);
+
+export const eventSurveyCriteria = pgTable(
+  'event_survey_criteria',
+  {
+    id: serial('id').primaryKey(),
+    eventId: integer('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 100 }).notNull(),
+    position: integer('position').default(0).notNull(),
+    active: boolean('active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('event_survey_criteria_event_idx').on(table.eventId),
+    uniqueIndex('event_survey_criteria_event_title_idx').on(table.eventId, sql`lower(${table.title})`),
+  ]
+);
+
+export const eventSurveyLinks = pgTable(
+  'event_survey_links',
+  {
+    id: serial('id').primaryKey(),
+    eventId: integer('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    invitationId: integer('invitation_id')
+      .notNull()
+      .references(() => eventInvitations.id, { onDelete: 'cascade' }),
+    guestId: integer('guest_id')
+      .notNull()
+      .references(() => eventGuests.id, { onDelete: 'cascade' }),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+    scheduledAt: timestamp('scheduled_at', { withTimezone: true }).notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('event_survey_links_invitation_idx').on(table.invitationId),
+    uniqueIndex('event_survey_links_token_idx').on(table.tokenHash),
+    index('event_survey_links_event_idx').on(table.eventId),
+    index('event_survey_links_scheduled_idx').on(table.scheduledAt, table.sentAt),
+  ]
+);
+
+export const eventSurveyDeliveries = pgTable(
+  'event_survey_deliveries',
+  {
+    id: serial('id').primaryKey(),
+    surveyLinkId: integer('survey_link_id')
+      .notNull()
+      .references(() => eventSurveyLinks.id, { onDelete: 'cascade' }),
+    channel: varchar('channel', { length: 20 }).notNull(),
+    destination: varchar('destination', { length: 255 }).notNull(),
+    status: varchar('status', { length: 20 }).default('pending').notNull(),
+    attempts: integer('attempts').default(0).notNull(),
+    errorMessage: text('error_message'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('event_survey_deliveries_link_channel_idx').on(table.surveyLinkId, table.channel),
+    index('event_survey_deliveries_status_idx').on(table.status),
+  ]
+);
+
+export const eventSurveyResponses = pgTable(
+  'event_survey_responses',
+  {
+    id: serial('id').primaryKey(),
+    surveyLinkId: integer('survey_link_id')
+      .notNull()
+      .references(() => eventSurveyLinks.id, { onDelete: 'cascade' }),
+    comment: text('comment'),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('event_survey_responses_link_idx').on(table.surveyLinkId)]
+);
+
+export const eventSurveyRatings = pgTable(
+  'event_survey_ratings',
+  {
+    id: serial('id').primaryKey(),
+    responseId: integer('response_id')
+      .notNull()
+      .references(() => eventSurveyResponses.id, { onDelete: 'cascade' }),
+    criterionId: integer('criterion_id')
+      .notNull()
+      .references(() => eventSurveyCriteria.id, { onDelete: 'cascade' }),
+    rating: integer('rating').notNull(),
+  },
+  (table) => [
+    uniqueIndex('event_survey_ratings_response_criterion_idx').on(table.responseId, table.criterionId),
+    index('event_survey_ratings_criterion_idx').on(table.criterionId),
   ]
 );
 

@@ -8,12 +8,13 @@ import {
   EventGuest,
   Event,
 } from '../models/schema.js';
-import { eq, and, ne, inArray } from 'drizzle-orm';
+import { eq, and, ne, inArray, sql } from 'drizzle-orm';
 import { generateQRCode } from '../utils/qrcode.js';
 import { env } from '../config/env.js';
 import { logAuditEvent } from './audit.service.js';
 import { isEventOver } from '../utils/eventWindow.js';
 import PDFDocument from 'pdfkit';
+import { isUniqueViolation } from '../utils/dbErrors.js';
 
 export interface IssuedInvitation {
   id: number;
@@ -22,6 +23,7 @@ export interface IssuedInvitation {
   guestName: string;
   guestCategory: string;
   tokenHash: string;
+  entryCode: string;
   rawToken?: string;
   qrCodeUrl: string;
   inviteUrl: string;
@@ -42,6 +44,8 @@ const toDate = (value: unknown): Date | null => {
 };
 
 export class InvitationService {
+  private readonly entryCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
   /**
    * Generates a cryptographically secure random token (64 hex chars).
    */
@@ -54,6 +58,42 @@ export class InvitationService {
    */
   hashToken(token: string): string {
     return crypto.createHash('sha256').update(token.trim()).digest('hex');
+  }
+
+  generateEntryCode(): string {
+    return Array.from(crypto.randomBytes(8), (byte) => this.entryCodeAlphabet[byte & 31]).join('');
+  }
+
+  async ensureEntryCode(invitationId: number): Promise<string> {
+    const [existing] = await db
+      .select({ entryCode: eventInvitations.entryCode })
+      .from(eventInvitations)
+      .where(eq(eventInvitations.id, invitationId))
+      .limit(1);
+    if (!existing) throw new Error('Convite não encontrado.');
+    if (existing.entryCode) return existing.entryCode;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const [updated] = await db
+          .update(eventInvitations)
+          .set({ entryCode: this.generateEntryCode(), updatedAt: new Date() })
+          .where(and(eq(eventInvitations.id, invitationId), sql`${eventInvitations.entryCode} IS NULL`))
+          .returning({ entryCode: eventInvitations.entryCode });
+        if (updated?.entryCode) return updated.entryCode;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
+
+      const [current] = await db
+        .select({ entryCode: eventInvitations.entryCode })
+        .from(eventInvitations)
+        .where(eq(eventInvitations.id, invitationId))
+        .limit(1);
+      if (current?.entryCode) return current.entryCode;
+    }
+
+    throw new Error('Não foi possível gerar um código exclusivo para o convite.');
   }
 
   /**
@@ -127,7 +167,8 @@ export class InvitationService {
 
     if (existing) {
       const inviteUrl = `${env.FRONTEND_URL}/convite/${existing.tokenHash}`;
-      const qrCodeUrl = await generateQRCode(inviteUrl);
+      const entryCode = await this.ensureEntryCode(existing.id);
+      const qrCodeUrl = await generateQRCode(entryCode);
 
       return {
         id: existing.id,
@@ -136,6 +177,7 @@ export class InvitationService {
         guestName: guest.name,
         guestCategory: guest.category,
         tokenHash: existing.tokenHash,
+        entryCode,
         qrCodeUrl,
         inviteUrl,
         status: existing.status,
@@ -148,35 +190,48 @@ export class InvitationService {
       };
     }
 
-    const rawToken = this.generateSecureToken();
-    const tokenHash = this.hashToken(rawToken);
-
     const requestedMax = Number(options?.maxEntries);
     const maxEntries =
       Number.isInteger(requestedMax) && requestedMax > 0 ? requestedMax : event.maxEntriesPerInvitation || 1;
     const now = new Date();
 
-    const [newInvite] = await db
-      .insert(eventInvitations)
-      .values({
-        eventId,
-        guestId,
-        tokenHash,
-        status: 'pending',
-        maxEntries,
-        usedEntries: 0,
-        // Only an explicit validity is stored. By default the invitation follows the event's current
-        // dates at check-in (copying the end time here made invitations of an event whose dates were
-        // later changed — or already over — come out expired)
-        validFrom: toDate(options?.validFrom),
-        validUntil: toDate(options?.validUntil),
-        issuedAt: now,
-      })
-      .returning();
+    let rawToken = '';
+    let tokenHash = '';
+    let newInvite: EventInvitation | undefined;
+    for (let attempt = 0; attempt < 10 && !newInvite; attempt++) {
+      rawToken = this.generateSecureToken();
+      tokenHash = this.hashToken(rawToken);
+      try {
+        [newInvite] = await db
+          .insert(eventInvitations)
+          .values({
+            eventId,
+            guestId,
+            tokenHash,
+            entryCode: this.generateEntryCode(),
+            status: 'pending',
+            maxEntries,
+            usedEntries: 0,
+            // Only an explicit validity is stored. By default the invitation follows the event's current
+            // dates at check-in (copying the end time here made invitations of an event whose dates were
+            // later changed — or already over — come out expired)
+            validFrom: toDate(options?.validFrom),
+            validUntil: toDate(options?.validUntil),
+            issuedAt: now,
+          })
+          .onConflictDoNothing({ target: eventInvitations.entryCode })
+          .returning();
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
+    }
+    if (!newInvite) throw new Error('Não foi possível gerar um código exclusivo para o convite.');
+    const entryCode = newInvite.entryCode;
+    if (!entryCode) throw new Error('O código do convite não foi persistido corretamente.');
 
     // The public verification link uses the raw token so only holders of the link can access it
     const inviteUrl = `${env.FRONTEND_URL}/convite/${rawToken}`;
-    const qrCodeUrl = await generateQRCode(inviteUrl);
+    const qrCodeUrl = await generateQRCode(entryCode);
 
     await logAuditEvent(
       eventId,
@@ -195,6 +250,7 @@ export class InvitationService {
       guestName: guest.name,
       guestCategory: guest.category,
       tokenHash: newInvite.tokenHash,
+      entryCode,
       rawToken,
       qrCodeUrl,
       inviteUrl,
@@ -359,14 +415,14 @@ export class InvitationService {
     if (rows.length === 0) return null;
 
     const { invitation, guest, event } = rows[0];
+    const entryCode = await this.ensureEntryCode(invitation.id);
 
-    // Compute dynamic QR code (using token if supplied, or tokenHash)
-    const qrTarget = `${env.FRONTEND_URL}/convite/${encodeURIComponent(tokenOrHash.trim())}`;
-    const qrCodeUrl = await generateQRCode(qrTarget);
+    const qrCodeUrl = await generateQRCode(entryCode);
 
     return {
       invitation: {
         id: invitation.id,
+        entryCode,
         status: invitation.status,
         maxEntries: invitation.maxEntries,
         usedEntries: invitation.usedEntries,
@@ -417,9 +473,9 @@ export class InvitationService {
     }
 
     const { invitation, guest, event } = rows[0];
+    const entryCode = await this.ensureEntryCode(invitation.id);
 
-    const qrTarget = `${env.FRONTEND_URL}/convite/${invitation.tokenHash}`;
-    const qrDataUrl = await generateQRCode(qrTarget);
+    const qrDataUrl = await generateQRCode(entryCode);
     const qrBase64 = qrDataUrl.replace(/^data:image\/png;base64,/, '');
     const qrBuffer = Buffer.from(qrBase64, 'base64');
 
@@ -466,9 +522,9 @@ export class InvitationService {
       doc.image(qrBuffer, qrX, doc.y, { width: qrSize, height: qrSize });
       doc.y += qrSize + 8;
 
-      // Invitation code under the QR (the same value it encodes), for manual entry at the gate
+      // Short code under the QR is also used for manual entry at the gate.
       doc.fillColor('#94A3B8').fontSize(7).font('Helvetica').text('CÓDIGO DO CONVITE', { align: 'center' });
-      doc.fillColor('#334155').fontSize(8).font('Courier').text(invitation.tokenHash, { align: 'center' });
+      doc.fillColor('#334155').fontSize(16).font('Courier-Bold').text(entryCode, { align: 'center' });
       doc.moveDown(0.8);
 
       // Instructions
