@@ -72,6 +72,7 @@ describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
       expect(plan.aiCreditsMonthly).toBe(0);
       expect(plan.features.manualPhotoReview).toBe(plan.slug !== 'personal_free');
       expect(plan.features.messageWall).toBe(plan.slug !== 'personal_free');
+      expect(plan.features.satisfactionSurvey).toBe(plan.segment === 'company');
     }
 
     const res = await request(app).get('/api/plans');
@@ -79,7 +80,13 @@ describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
     expect(res.body.success).toBe(true);
     const list = res.body.data as Array<{
       slug: string;
-      features: { aiModeration: boolean; manualPhotoReview: boolean; messageWall: boolean };
+      segment: 'personal' | 'company';
+      features: {
+        aiModeration: boolean;
+        manualPhotoReview: boolean;
+        messageWall: boolean;
+        satisfactionSurvey: boolean;
+      };
     }>;
     expect(list.map((p) => p.slug)).toEqual(
       expect.arrayContaining(['personal_free', 'personal_plus', 'company_pro', 'company_agency', 'company_enterprise'])
@@ -91,6 +98,7 @@ describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
     }
     expect(list.find((p) => p.slug === 'personal_free')?.features.messageWall).toBe(false);
     expect(list.find((p) => p.slug === 'personal_plus')?.features.messageWall).toBe(true);
+    expect(list.every((plan) => plan.features.satisfactionSurvey === (plan.segment === 'company'))).toBe(true);
   });
 
   it('POST /api/auth/register rejects an invalid accountType', async () => {

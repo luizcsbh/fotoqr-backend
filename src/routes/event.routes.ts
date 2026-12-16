@@ -111,7 +111,7 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         hideAds: Boolean(eventCtx?.plan.features.hideAds),
         satisfactionEnabled: Boolean(
           eventCtx?.organization.type === 'company' &&
-          eventCtx.plan.features.invitations &&
+          eventCtx.plan.features.satisfactionSurvey &&
           ['active', 'manual_grant'].includes(eventCtx.subscription.status)
         ),
         publicUrl: event.publicUrl,

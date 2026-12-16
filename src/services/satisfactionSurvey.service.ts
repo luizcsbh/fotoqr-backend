@@ -57,7 +57,7 @@ export class SatisfactionSurveyService {
     return Boolean(
       context &&
         context.organization.type === 'company' &&
-        context.plan.features.invitations &&
+        context.plan.features.satisfactionSurvey &&
         ['active', 'manual_grant'].includes(context.subscription.status)
     );
   }
@@ -65,7 +65,7 @@ export class SatisfactionSurveyService {
   private async ensureEligibleEvent(eventId: number) {
     const context = await planService.getEventContext(eventId);
     if (!this.isEligibleContext(context)) {
-      throw Object.assign(new Error('Pesquisas de satisfação estão disponíveis somente para eventos de contas empresariais com convites ativos.'), {
+      throw Object.assign(new Error('Pesquisas de satisfação estão disponíveis somente nos planos Empresa com assinatura ativa.'), {
         statusCode: 403,
       });
     }
