@@ -1,6 +1,6 @@
 import { db } from '../config/database.js';
-import { eventGuests, EventGuest, NewEventGuest } from '../models/schema.js';
-import { eq, and, or, ilike, desc, sql } from 'drizzle-orm';
+import { eventGuests, eventInvitations, EventGuest } from '../models/schema.js';
+import { eq, and, or, ilike, desc, sql, ne, inArray } from 'drizzle-orm';
 import { logAuditEvent } from './audit.service.js';
 import * as xlsx from 'xlsx';
 
@@ -175,17 +175,54 @@ export class GuestService {
       .select()
       .from(eventGuests)
       .where(and(...whereConditions))
-      .orderBy(desc(eventGuests.createdAt))
+      .orderBy(desc(eventGuests.createdAt), desc(eventGuests.id))
       .limit(limit)
       .offset(offset);
 
+    const guestIds = items.map((g) => g.id);
+    const inviteByGuest = new Map<number, { id: number; status: string }>();
+
+    if (guestIds.length > 0) {
+      const inviteRows = await db
+        .select({
+          id: eventInvitations.id,
+          guestId: eventInvitations.guestId,
+          status: eventInvitations.status,
+        })
+        .from(eventInvitations)
+        .where(
+          and(
+            eq(eventInvitations.eventId, eventId),
+            inArray(eventInvitations.guestId, guestIds),
+            ne(eventInvitations.status, 'cancelled')
+          )
+        )
+        .orderBy(desc(eventInvitations.id));
+
+      for (const inv of inviteRows) {
+        if (!inviteByGuest.has(inv.guestId)) {
+          inviteByGuest.set(inv.guestId, { id: inv.id, status: inv.status });
+        }
+      }
+    }
+
+    const enrichedItems = items.map((guest) => {
+      const inv = inviteByGuest.get(guest.id);
+      return {
+        ...guest,
+        hasInvitation: Boolean(inv),
+        invitationId: inv?.id ?? null,
+        invitationStatus: inv?.status ?? null,
+      };
+    });
+
     return {
-      items,
+      items: enrichedItems,
       pagination: {
         page,
         limit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     };
   }

@@ -157,6 +157,42 @@ describe('Módulo de Convites com QR Code', () => {
 
       expect(res.status).toBe(409);
     });
+
+    it('lista convidados com paginação e marcação de convite gerado', async () => {
+      const listSpy = vi.spyOn(guestService, 'listGuests').mockResolvedValueOnce({
+        items: [
+          {
+            id: 1,
+            eventId: 10,
+            name: 'João Silva',
+            email: 'joao@example.com',
+            phone: null,
+            category: 'VIP',
+            notes: null,
+            externalId: null,
+            hasInvitation: true,
+            invitationId: 99,
+            invitationStatus: 'pending',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ] as never,
+        pagination: { page: 2, limit: 15, total: 16, totalPages: 2 },
+      });
+
+      const res = await request(app)
+        .get('/api/events/10/guests?page=2&limit=15')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(listSpy).toHaveBeenCalledWith(10, expect.objectContaining({ page: 2, limit: 15 }));
+      expect(res.body.pagination).toEqual({ page: 2, limit: 15, total: 16, totalPages: 2 });
+      expect(res.body.data[0]).toMatchObject({
+        hasInvitation: true,
+        invitationId: 99,
+        invitationStatus: 'pending',
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
