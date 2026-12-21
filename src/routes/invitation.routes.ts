@@ -220,6 +220,24 @@ router.post('/events/:id/guests', authenticateToken, requireEventAdmin, requireE
 });
 
 /**
+ * GET /api/guests/import-template?format=xlsx|csv
+ * Downloads a sample spreadsheet ready to be filled and imported.
+ */
+router.get('/guests/import-template', authenticateToken, (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const rawFormat = String(req.query.format || 'xlsx').toLowerCase();
+    const format: 'xlsx' | 'csv' = rawFormat === 'csv' ? 'csv' : 'xlsx';
+    const file = guestService.buildImportTemplate(format);
+
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.send(file.buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
  * POST /api/events/:id/guests/import
  * Imports guests from a CSV or XLSX spreadsheet.
  */

@@ -15,6 +15,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
+import * as xlsx from 'xlsx';
 import { createApp } from '../src/app.js';
 import { generateJWT } from '../src/services/auth.service.js';
 import { guestService } from '../src/services/guest.service.js';
@@ -357,6 +358,50 @@ describe('Módulo de Convites com QR Code', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.status).toBe('INVALIDO');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. Planilha modelo de importação de convidados
+  // -------------------------------------------------------------------------
+  describe('6. Planilha modelo de importação', () => {
+    it('GET /api/guests/import-template exige autenticação', async () => {
+      const res = await request(app).get('/api/guests/import-template');
+      expect(res.status).toBe(401);
+    });
+
+    it('gera modelo XLSX válido com colunas e linhas de exemplo', async () => {
+      const res = await request(app)
+        .get('/api/guests/import-template?format=xlsx')
+        .set('Authorization', authHeader)
+        .buffer(true)
+        .parse((r, cb) => {
+          const chunks: Buffer[] = [];
+          r.on('data', (c: Buffer) => chunks.push(c));
+          r.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('modelo-importacao-convidados.xlsx');
+      const wb = xlsx.read(res.body, { type: 'buffer' });
+      const rows = xlsx.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]]);
+      expect(rows.length).toBeGreaterThanOrEqual(3);
+      expect(rows[0]).toHaveProperty('Nome');
+      expect(rows[0]).toHaveProperty('Email');
+      expect(rows[0]).toHaveProperty('Telefone');
+      expect(rows[0]).toHaveProperty('Categoria');
+      expect(rows[0]).toHaveProperty('Observações');
+    });
+
+    it('gera modelo CSV válido em UTF-8', async () => {
+      const res = await request(app)
+        .get('/api/guests/import-template?format=csv')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('modelo-importacao-convidados.csv');
+      expect(res.text).toContain('Nome,Email,Telefone,Categoria,Observações');
+      expect(res.text).toContain('Maria Silva');
     });
   });
 });

@@ -276,6 +276,68 @@ export class GuestService {
   }
 
   /**
+   * Generates a sample spreadsheet (.xlsx or .csv) matching the exact columns accepted by importGuests.
+   */
+  buildImportTemplate(format: 'xlsx' | 'csv' = 'xlsx'): {
+    buffer: Buffer;
+    filename: string;
+    contentType: string;
+  } {
+    const sampleRows = [
+      {
+        Nome: 'Maria Silva',
+        Email: 'maria.silva@exemplo.com',
+        Telefone: '11999998888',
+        Categoria: 'VIP',
+        Observações: 'Mesa 1 - Família',
+      },
+      {
+        Nome: 'João Santos',
+        Email: 'joao.santos@exemplo.com',
+        Telefone: '11988887777',
+        Categoria: 'Convidado',
+        Observações: 'Sem restrições',
+      },
+      {
+        Nome: 'Ana Costa',
+        Email: 'ana.costa@exemplo.com',
+        Telefone: '21977776666',
+        Categoria: 'Equipe',
+        Observações: 'Cerimonial',
+      },
+    ];
+
+    const worksheet = xlsx.utils.json_to_sheet(sampleRows, {
+      header: ['Nome', 'Email', 'Telefone', 'Categoria', 'Observações'],
+    });
+    worksheet['!cols'] = [
+      { wch: 24 },
+      { wch: 28 },
+      { wch: 16 },
+      { wch: 15 },
+      { wch: 26 },
+    ];
+
+    if (format === 'csv') {
+      const csv = xlsx.utils.sheet_to_csv(worksheet);
+      return {
+        buffer: Buffer.from(`\uFEFF${csv}`, 'utf8'),
+        filename: 'modelo-importacao-convidados.csv',
+        contentType: 'text/csv; charset=utf-8',
+      };
+    }
+
+    const workbook = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(workbook, worksheet, 'Convidados');
+    const buffer = xlsx.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    return {
+      buffer,
+      filename: 'modelo-importacao-convidados.xlsx',
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+  }
+
+  /**
    * Imports guests from a file buffer (CSV or XLSX) or array of objects.
    */
   async importGuests(
@@ -307,11 +369,11 @@ export class GuestService {
       const rowIndex = i + 2; // header is row 1
 
       // Flexible column name matching (case insensitive, pt/en)
-      const name = row['Nome'] || row['nome'] || row['Name'] || row['name'] || row['CONVIDADO'] || row['convidado'];
-      const email = row['Email'] || row['email'] || row['E-mail'] || row['e-mail'];
-      const phone = row['Telefone'] || row['telefone'] || row['Phone'] || row['phone'] || row['WhatsApp'] || row['whatsapp'] || row['Celular'];
-      const category = row['Categoria'] || row['categoria'] || row['Category'] || row['category'] || 'Convidado';
-      const notes = row['Observações'] || row['observacoes'] || row['Notas'] || row['notes'];
+      const name = row['Nome'] || row['nome'] || row['NOME'] || row['Name'] || row['name'] || row['CONVIDADO'] || row['convidado'];
+      const email = row['Email'] || row['email'] || row['EMAIL'] || row['E-mail'] || row['e-mail'];
+      const phone = row['Telefone'] || row['telefone'] || row['TELEFONE'] || row['Phone'] || row['phone'] || row['WhatsApp'] || row['whatsapp'] || row['Celular'];
+      const category = row['Categoria'] || row['categoria'] || row['CATEGORIA'] || row['Category'] || row['category'] || 'Convidado';
+      const notes = row['Observações'] || row['Observacoes'] || row['observacoes'] || row['Notas'] || row['notes'];
       const externalId = row['ID'] || row['id'] || row['Identificador'] || row['external_id'];
 
       if (!name || String(name).trim().length < 2) {
