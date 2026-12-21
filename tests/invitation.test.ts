@@ -254,6 +254,24 @@ describe('Módulo de Convites com QR Code', () => {
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
     });
+
+    it('lista convites com metadados de paginação (page, limit, total, totalPages)', async () => {
+      const res = await request(app)
+        .get('/api/events/10/invitations?page=2&limit=15&status=sent&search=Maria')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.data)).toBe(true);
+      expect(res.body.pagination).toEqual(
+        expect.objectContaining({
+          page: 2,
+          limit: 15,
+        })
+      );
+      expect(typeof res.body.pagination.total).toBe('number');
+      expect(typeof res.body.pagination.totalPages).toBe('number');
+    });
   });
 
   // -------------------------------------------------------------------------

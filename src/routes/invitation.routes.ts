@@ -18,7 +18,7 @@ import { getEventAuditLogs } from '../services/audit.service.js';
 import { sanitizeMapsUrl } from '../utils/maps.js';
 import { db } from '../config/database.js';
 import { events, eventInvitations, eventGuests, eventCheckins, users } from '../models/schema.js';
-import { eq, desc } from 'drizzle-orm';
+import { eq, desc, and, or, ilike, sql } from 'drizzle-orm';
 
 const router = Router();
 const uploadDoc = multer({
@@ -401,13 +401,41 @@ router.post('/events/:id/invitations', authenticateToken, requireEventAdmin, req
 
 /**
  * GET /api/events/:id/invitations
- * Lists all invitations for an event.
+ * Lists invitations for an event with optional pagination, search, and status filter.
  */
 router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '15'), 10) || 15));
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
 
-    const list = await db
+    const conditions = [eq(eventInvitations.eventId, eventId)];
+    if (statusFilter) {
+      conditions.push(eq(eventInvitations.status, statusFilter));
+    }
+    if (search) {
+      const term = `%${search}%`;
+      conditions.push(
+        or(
+          ilike(eventGuests.name, term),
+          ilike(eventGuests.email, term),
+          ilike(eventGuests.phone, term),
+          ilike(eventInvitations.entryCode, term)
+        )!
+      );
+    }
+    const whereClause = and(...conditions);
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(eventInvitations)
+      .innerJoin(eventGuests, eq(eventInvitations.guestId, eventGuests.id))
+      .where(whereClause);
+
+    const baseQuery = db
       .select({
         id: eventInvitations.id,
         eventId: eventInvitations.eventId,
@@ -428,8 +456,13 @@ router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requ
       })
       .from(eventInvitations)
       .innerJoin(eventGuests, eq(eventInvitations.guestId, eventGuests.id))
-      .where(eq(eventInvitations.eventId, eventId))
-      .orderBy(desc(eventInvitations.createdAt));
+      .where(whereClause)
+      .orderBy(desc(eventInvitations.createdAt), desc(eventInvitations.id));
+
+    const list = hasPagination
+      ? await baseQuery.limit(limit).offset((page - 1) * limit)
+      : await baseQuery;
+
     const invitationsWithCodes = [];
     for (let offset = 0; offset < list.length; offset += 25) {
       const batch = await Promise.all(
@@ -444,6 +477,12 @@ router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requ
     res.status(200).json({
       success: true,
       data: invitationsWithCodes,
+      pagination: {
+        page: hasPagination ? page : 1,
+        limit: hasPagination ? limit : Math.max(1, total),
+        total,
+        totalPages: hasPagination ? Math.max(1, Math.ceil(total / limit)) : 1,
+      },
     });
   } catch (error) {
     next(error);
