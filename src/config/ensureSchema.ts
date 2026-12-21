@@ -440,6 +440,7 @@ export async function ensureSchema(): Promise<void> {
       ALTER TABLE events ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS storage_bytes_used BIGINT NOT NULL DEFAULT 0;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS location_maps_url text;
       CREATE INDEX IF NOT EXISTS events_organization_id_idx ON events(organization_id);
 
       ALTER TABLE photos ADD COLUMN IF NOT EXISTS thumbnail_size INTEGER NOT NULL DEFAULT 0;

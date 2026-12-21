@@ -12,6 +12,7 @@ import { canAdminEvent, isSuperOrPlatformAdmin } from '../middleware/rbac.js';
 import { planService, PlanServiceError } from './plan.service.js';
 import { quotaService } from './quota.service.js';
 import { aiQuotaService } from './aiQuota.service.js';
+import { sanitizeMapsUrl } from '../utils/maps.js';
 import { reportService } from './report.service.js';
 
 export interface CreateEventDTO {
@@ -194,6 +195,10 @@ export class EventService {
     }
     if (data.location !== undefined) {
       updatePayload.location = data.location ? String(data.location).trim() : null;
+    }
+    const rawMapsUrl = data.locationMapsUrl ?? data.location_maps_url;
+    if (rawMapsUrl !== undefined) {
+      updatePayload.locationMapsUrl = sanitizeMapsUrl(rawMapsUrl);
     }
     if (data.capacity !== undefined) {
       updatePayload.capacity = data.capacity ? Number(data.capacity) : null;

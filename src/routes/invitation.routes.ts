@@ -15,6 +15,7 @@ import { checkinService } from '../services/checkin.service.js';
 import { staffAccessService } from '../services/staffAccess.service.js';
 import { reportService } from '../services/report.service.js';
 import { getEventAuditLogs } from '../services/audit.service.js';
+import { sanitizeMapsUrl } from '../utils/maps.js';
 import { db } from '../config/database.js';
 import { events, eventInvitations, eventGuests, eventCheckins, users } from '../models/schema.js';
 import { eq, desc } from 'drizzle-orm';
@@ -136,12 +137,13 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const eventId = req.eventAccess!.eventId;
-      let { coverImage, backgroundImage, location, startAt } = req.body || {};
+      let { coverImage, backgroundImage, location, locationMapsUrl, startAt } = req.body || {};
       const { invitationTemplate } = req.body || {};
       if (invitationTemplate !== undefined && parseInvitationTemplate(invitationTemplate) === undefined) {
         res.status(400).json({ success: false, error: 'Modelo de convite inválido.' });
         return;
       }
+      const sanitizedMapsUrl = sanitizeMapsUrl(locationMapsUrl);
 
       const files = req.files as { [fieldname: string]: Express.Multer.File[] } | undefined;
 
@@ -163,6 +165,7 @@ router.post(
       if (coverImage !== undefined) updateData.coverImage = coverImage;
       if (backgroundImage !== undefined) updateData.backgroundImage = backgroundImage;
       if (location !== undefined) updateData.location = location;
+      if (sanitizedMapsUrl !== undefined) updateData.locationMapsUrl = sanitizedMapsUrl;
       if (invitationTemplate !== undefined) updateData.invitationTemplate = parseInvitationTemplate(invitationTemplate);
       if (startAt !== undefined) {
         updateData.startAt = startAt ? new Date(startAt) : null;
@@ -183,6 +186,7 @@ router.post(
           backgroundImage: updated.backgroundImage,
           invitationTemplate: updated.invitationTemplate,
           location: updated.location,
+          locationMapsUrl: updated.locationMapsUrl,
           startAt: updated.startAt,
         },
       });

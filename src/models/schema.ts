@@ -99,6 +99,7 @@ export const events = pgTable(
     startAt: timestamp('start_at', { withTimezone: true }),
     endAt: timestamp('end_at', { withTimezone: true }),
     location: text('location'),
+    locationMapsUrl: text('location_maps_url'),
     capacity: integer('capacity'),
     coverImage: text('cover_image'),
     backgroundImage: text('background_image'),

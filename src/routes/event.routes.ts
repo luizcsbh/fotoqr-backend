@@ -92,6 +92,7 @@ router.get('/:idOrUuid', optionalAuth, async (req: Request, res: Response, next:
         startAt: event.startAt,
         endAt: event.endAt,
         location: event.location,
+        locationMapsUrl: event.locationMapsUrl ?? null,
         capacity: event.capacity,
         status: event.status,
         maxEntriesPerInvitation: event.maxEntriesPerInvitation,

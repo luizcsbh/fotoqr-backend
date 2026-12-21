@@ -17,6 +17,7 @@ import { isEventOver } from '../utils/eventWindow.js';
 import PDFDocument from 'pdfkit';
 import { isUniqueViolation } from '../utils/dbErrors.js';
 import { planService } from './plan.service.js';
+import { buildGoogleMapsSearchUrl } from '../utils/maps.js';
 
 export interface IssuedInvitation {
   id: number;
@@ -460,6 +461,7 @@ export class InvitationService {
         startAt: event.startAt || event.startDate || event.eventDate,
         endAt: event.endAt || event.endDate,
         location: event.location,
+        locationMapsUrl: event.locationMapsUrl ?? null,
         coverImage: event.coverImage,
         backgroundImage: event.backgroundImage,
         invitationTemplate: event.invitationTemplate,
@@ -525,8 +527,13 @@ export class InvitationService {
       }
 
       if (event.location) {
-        doc.fillColor('#475569').fontSize(11).font('Helvetica')
-           .text(`Local: ${event.location}`, { align: 'center' });
+        const mapsLink = event.locationMapsUrl || buildGoogleMapsSearchUrl(event.location);
+        doc.fillColor('#4F46E5').fontSize(11).font('Helvetica')
+           .text(`Local (ver no mapa): ${event.location}`, {
+             align: 'center',
+             link: mapsLink,
+             underline: true,
+           });
       }
 
       doc.moveDown(1.5);
