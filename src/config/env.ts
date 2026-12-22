@@ -33,6 +33,8 @@ export interface EnvConfig {
   // Super Admin (Full access to all created events)
   SUPER_ADMIN_EMAIL: string | undefined;
   SUPER_ADMIN_PASSWORD: string | undefined;
+  // Simulated payment gateway and invoice issuer: always off in production
+  PAYMENT_SIMULATOR_ENABLED: boolean;
 }
 
 const parseNumber = (val: string | undefined, defaultVal: number): number => {
@@ -74,6 +76,9 @@ export const env: EnvConfig = {
   // Super Admin
   SUPER_ADMIN_EMAIL: process.env.SUPER_ADMIN_EMAIL || undefined,
   SUPER_ADMIN_PASSWORD: process.env.SUPER_ADMIN_PASSWORD || undefined,
+  // Simulated payments and invoices
+  PAYMENT_SIMULATOR_ENABLED:
+    process.env.PAYMENT_SIMULATOR_ENABLED === 'true' && process.env.NODE_ENV !== 'production',
 };
 
 // In production a missing secret must stop the server: the fallbacks above are public (they are in

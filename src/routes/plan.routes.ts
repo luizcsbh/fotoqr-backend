@@ -6,6 +6,7 @@ import { quotaService } from '../services/quota.service.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
 import { reportService } from '../services/report.service.js';
 import { marketingService } from '../services/marketing.service.js';
+import { billingService } from '../services/billing.service.js';
 
 const router = Router();
 
@@ -205,6 +206,7 @@ router.patch('/plans/account-type', authenticateToken, async (req: Request, res:
       return;
     }
 
+    await billingService.assertPlanDoesNotRequirePayment(accountType === 'company' ? 'company_pro' : 'personal_free');
     const prev = await planService.getAccountContextForUser(req.user!.id).catch(() => null);
     const { context, migration } = await planService.switchAccountType(
       req.user!.id,
@@ -251,6 +253,7 @@ router.post('/plans/select', authenticateToken, async (req: Request, res: Respon
       return;
     }
 
+    await billingService.assertPlanDoesNotRequirePayment(planSlug.trim());
     const prev = await planService.getAccountContextForUser(req.user!.id).catch(() => null);
     const { context, migration } = await planService.selectPlanForUser(
       req.user!.id,

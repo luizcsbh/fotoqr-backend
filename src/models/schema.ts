@@ -954,6 +954,67 @@ export const aiUsageLogs = pgTable(
   ]
 );
 
+// Simulated payments — charges of the fictitious gateway (development only, never real money)
+export const simulatedPayments = pgTable(
+  'simulated_payments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    gatewayId: varchar('gateway_id', { length: 64 }).notNull(),
+    planSlug: varchar('plan_slug', { length: 50 }).notNull(),
+    planName: varchar('plan_name', { length: 120 }).notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    method: varchar('method', { length: 20 }).notNull(),
+    // pending, paid, failed, expired, canceled or refunded
+    status: varchar('status', { length: 20 }).default('pending').notNull(),
+    failureReason: text('failure_reason'),
+    paymentCode: text('payment_code'),
+    cardLast4: varchar('card_last4', { length: 4 }),
+    customerName: varchar('customer_name', { length: 255 }).notNull(),
+    customerDocument: varchar('customer_document', { length: 14 }).notNull(),
+    rejectInvoice: boolean('reject_invoice').default(false).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('simulated_payments_org_idx').on(table.organizationId)]
+);
+
+// Simulated service invoices — no fiscal value; the id is the invoice number
+export const simulatedInvoices = pgTable(
+  'simulated_invoices',
+  {
+    id: serial('id').primaryKey(),
+    paymentId: integer('payment_id')
+      .notNull()
+      .references(() => simulatedPayments.id, { onDelete: 'cascade' }),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    // issued, rejected or canceled
+    status: varchar('status', { length: 20 }).notNull(),
+    verificationCode: varchar('verification_code', { length: 20 }),
+    rejectionReason: text('rejection_reason'),
+    customerName: varchar('customer_name', { length: 255 }).notNull(),
+    customerDocument: varchar('customer_document', { length: 14 }).notNull(),
+    description: text('description').notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    issRateBps: integer('iss_rate_bps').notNull(),
+    issAmountCents: integer('iss_amount_cents').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }),
+    canceledAt: timestamp('canceled_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('simulated_invoices_payment_idx').on(table.paymentId),
+    index('simulated_invoices_org_idx').on(table.organizationId),
+  ]
+);
+
 // Inferred Types
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
@@ -972,6 +1033,9 @@ export type NewSubscription = typeof subscriptions.$inferInsert;
 
 export type OrganizationUsage = typeof organizationUsage.$inferSelect;
 export type NewOrganizationUsage = typeof organizationUsage.$inferInsert;
+
+export type SimulatedPayment = typeof simulatedPayments.$inferSelect;
+export type SimulatedInvoice = typeof simulatedInvoices.$inferSelect;
 
 export type AiUsageLog = typeof aiUsageLogs.$inferSelect;
 export type NewAiUsageLog = typeof aiUsageLogs.$inferInsert;
