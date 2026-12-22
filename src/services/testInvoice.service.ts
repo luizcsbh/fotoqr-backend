@@ -11,8 +11,15 @@ import { formatTaxDocument } from '../utils/taxDocument.js';
 const ISS_RATE_BPS = 500;
 
 const NOTICE = 'NOTA DE TESTE - SEM VALOR FISCAL';
-const PROVIDER_NAME = 'FotoQREventos (prestador fictício)';
-const PROVIDER_DOCUMENT = '00.000.000/0000-00';
+
+/** Company that issues the invoice. Fields left empty are not printed. */
+const PROVIDER = {
+  name: 'SALTO TECNOLOGIA LTDA',
+  cnpj: '57.977.904/0001-99',
+  municipalRegistration: '',
+  address: 'Rua Iribá, 404, Santa Cruz, Belo Horizonte',
+  email: 'contato@saltotecnologia.com.br',
+};
 
 const describe = (payment: PlanPayment) => `Assinatura mensal do plano ${payment.planName}`;
 
@@ -43,8 +50,11 @@ export const testInvoice = {
       ['Aviso', NOTICE],
       ['Numero', String(payment.id)],
       ['EmitidaEm', payment.paidAt?.toISOString() ?? ''],
-      ['PrestadorNome', PROVIDER_NAME],
-      ['PrestadorDocumento', PROVIDER_DOCUMENT],
+      ['PrestadorNome', PROVIDER.name],
+      ['PrestadorDocumento', PROVIDER.cnpj],
+      ['PrestadorInscricaoMunicipal', PROVIDER.municipalRegistration],
+      ['PrestadorEndereco', PROVIDER.address],
+      ['PrestadorEmail', PROVIDER.email],
       ['TomadorNome', payment.customerName],
       ['TomadorDocumento', payment.customerDocument],
       ['Descricao', describe(payment)],
@@ -55,7 +65,7 @@ export const testInvoice = {
     return [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<NotaFiscalDeTeste semValorFiscal="true">',
-      ...fields.map(([tag, value]) => `  <${tag}>${escapeXml(value)}</${tag}>`),
+      ...fields.filter(([, value]) => value).map(([tag, value]) => `  <${tag}>${escapeXml(value)}</${tag}>`),
       '</NotaFiscalDeTeste>',
       '',
     ].join('\n');
@@ -96,6 +106,7 @@ export const testInvoice = {
         doc.font('Helvetica-Bold').fontSize(12).fillColor('#0F172A').text(title, left, doc.y, { width });
         doc.moveDown(0.4);
         for (const [label, value] of rows) {
+          if (!value) continue;
           const y = doc.y;
           doc.font('Helvetica').fontSize(10).fillColor('#64748B').text(label, left, y, { width: 140 });
           const labelBottom = doc.y;
@@ -109,8 +120,11 @@ export const testInvoice = {
         ['Emitida em', formatDateTime(payment.paidAt)],
       ]);
       section('Prestador', [
-        ['Nome', PROVIDER_NAME],
-        ['CNPJ', PROVIDER_DOCUMENT],
+        ['Nome', PROVIDER.name],
+        ['CNPJ', PROVIDER.cnpj],
+        ['Inscrição municipal', PROVIDER.municipalRegistration],
+        ['Endereço', PROVIDER.address],
+        ['E-mail', PROVIDER.email],
       ]);
       section('Tomador', [
         ['Nome', payment.customerName],

@@ -76,6 +76,7 @@ describe('test invoice', () => {
   it('marks the XML as having no fiscal value and escapes customer data', () => {
     const xml = testInvoice.buildXml(payment);
     expect(xml).toContain('semValorFiscal="true"');
+    expect(xml).toContain('<PrestadorNome>SALTO TECNOLOGIA LTDA</PrestadorNome>');
     expect(xml).toContain('<TomadorNome>Festa &amp; &lt;Cia&gt;</TomadorNome>');
     expect(xml).toContain('<ValorIss>4.95</ValorIss>');
   });
