@@ -12,6 +12,7 @@ import {
   resetPasswordWithToken,
   AuthServiceError,
 } from '../services/auth.service.js';
+import { billingService } from '../services/billing.service.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
 import { optionalAuth, authenticateToken, STAFF_COOKIE } from '../middleware/auth.js';
 import { effectiveRole } from '../middleware/rbac.js';
@@ -84,6 +85,7 @@ function serializeUser(user: User) {
 router.post('/register', registerLimiter, authLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, email, password, accountType, companyName, planSlug } = req.body ?? {};
+    if (typeof planSlug === 'string' && planSlug) await billingService.assertPlanDoesNotRequirePayment(planSlug);
     const user = await registerWithPassword({ name, email, password, accountType, companyName, planSlug });
     setAuthCookie(res, generateJWT(user));
     await recordAudit({

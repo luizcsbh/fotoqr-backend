@@ -1,32 +1,20 @@
-import { randomBytes } from 'crypto';
 import PDFDocument from 'pdfkit';
-import { SimulatedInvoice } from '../models/schema.js';
+import { PlanPayment } from '../models/schema.js';
 import { formatTaxDocument } from '../utils/taxDocument.js';
 
 /**
- * Simulated service invoice (NFS-e) issuer. Nothing is sent to a city hall or to the national NFS-e
- * system, and every document it produces says it has no fiscal value.
+ * Test service invoice (NFS-e) of a paid plan. Nothing is sent to a city hall or to the national NFS-e
+ * system, and every document says it has no fiscal value. The invoice number is the payment id.
  */
 
 /** Illustrative rate: the real one depends on the city, the service code and the tax regime. */
-export const SIMULATED_ISS_RATE_BPS = 500;
+const ISS_RATE_BPS = 500;
 
-const NOTICE = 'SIMULAÇÃO - SEM VALOR FISCAL';
+const NOTICE = 'NOTA DE TESTE - SEM VALOR FISCAL';
 const PROVIDER_NAME = 'FotoQREventos (prestador fictício)';
 const PROVIDER_DOCUMENT = '00.000.000/0000-00';
 
-const STATUS_LABELS: Record<string, string> = {
-  issued: 'Autorizada (simulação)',
-  rejected: 'Rejeitada (simulação)',
-  canceled: 'Cancelada (simulação)',
-};
-
-export interface IssueResult {
-  status: 'issued' | 'rejected';
-  verificationCode: string | null;
-  rejectionReason: string | null;
-  issuedAt: Date | null;
-}
+const describe = (payment: PlanPayment) => `Assinatura mensal do plano ${payment.planName}`;
 
 const formatMoney = (cents: number) =>
   (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -44,56 +32,36 @@ const escapeXml = (value: string) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-export const invoiceSimulator = {
+export const testInvoice = {
   calculateIss(amountCents: number): number {
-    return Math.round((amountCents * SIMULATED_ISS_RATE_BPS) / 10_000);
-  },
-
-  issue(reject: boolean): IssueResult {
-    if (reject) {
-      return {
-        status: 'rejected',
-        verificationCode: null,
-        rejectionReason: 'Rejeição simulada: o emissor não autorizou a nota.',
-        issuedAt: null,
-      };
-    }
-    return {
-      status: 'issued',
-      verificationCode: `SIM-${randomBytes(4).toString('hex').toUpperCase()}`,
-      rejectionReason: null,
-      issuedAt: new Date(),
-    };
+    return Math.round((amountCents * ISS_RATE_BPS) / 10_000);
   },
 
   /** Own layout on purpose: it must not be mistaken for (or accepted as) an official NFS-e XML. */
-  buildXml(invoice: SimulatedInvoice): string {
+  buildXml(payment: PlanPayment): string {
     const fields: Array<[string, string]> = [
       ['Aviso', NOTICE],
-      ['Numero', String(invoice.id)],
-      ['Situacao', invoice.status],
-      ['CodigoVerificacao', invoice.verificationCode ?? ''],
-      ['EmitidaEm', invoice.issuedAt?.toISOString() ?? ''],
-      ['CanceladaEm', invoice.canceledAt?.toISOString() ?? ''],
+      ['Numero', String(payment.id)],
+      ['EmitidaEm', payment.paidAt?.toISOString() ?? ''],
       ['PrestadorNome', PROVIDER_NAME],
       ['PrestadorDocumento', PROVIDER_DOCUMENT],
-      ['TomadorNome', invoice.customerName],
-      ['TomadorDocumento', invoice.customerDocument],
-      ['Descricao', invoice.description],
-      ['ValorServico', (invoice.amountCents / 100).toFixed(2)],
-      ['AliquotaIss', (invoice.issRateBps / 100).toFixed(2)],
-      ['ValorIss', (invoice.issAmountCents / 100).toFixed(2)],
+      ['TomadorNome', payment.customerName],
+      ['TomadorDocumento', payment.customerDocument],
+      ['Descricao', describe(payment)],
+      ['ValorServico', (payment.amountCents / 100).toFixed(2)],
+      ['AliquotaIss', (ISS_RATE_BPS / 100).toFixed(2)],
+      ['ValorIss', (this.calculateIss(payment.amountCents) / 100).toFixed(2)],
     ];
     return [
       '<?xml version="1.0" encoding="UTF-8"?>',
-      '<NotaFiscalSimulada semValorFiscal="true">',
+      '<NotaFiscalDeTeste semValorFiscal="true">',
       ...fields.map(([tag, value]) => `  <${tag}>${escapeXml(value)}</${tag}>`),
-      '</NotaFiscalSimulada>',
+      '</NotaFiscalDeTeste>',
       '',
     ].join('\n');
   },
 
-  buildPdf(invoice: SimulatedInvoice): Promise<Buffer> {
+  buildPdf(payment: PlanPayment): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const doc = new PDFDocument({ size: 'A4', margin: 50 });
       const chunks: Buffer[] = [];
@@ -116,7 +84,7 @@ export const invoiceSimulator = {
       doc.rect(0, 0, doc.page.width, 32).fill('#DC2626');
       doc.fillColor('#FFFFFF', 1).fontSize(12).text(NOTICE, left, 11, { width, align: 'center' });
 
-      doc.fillColor('#0F172A').fontSize(18).text('Nota de serviço simulada', left, 60, { width });
+      doc.fillColor('#0F172A').fontSize(18).text('Nota de serviço de teste', left, 60, { width });
       doc
         .font('Helvetica')
         .fontSize(10)
@@ -137,24 +105,21 @@ export const invoiceSimulator = {
       };
 
       section('Dados da nota', [
-        ['Número', String(invoice.id)],
-        ['Situação', STATUS_LABELS[invoice.status] ?? invoice.status],
-        ['Código de verificação', invoice.verificationCode ?? '-'],
-        ['Emitida em', formatDateTime(invoice.issuedAt)],
-        ...(invoice.canceledAt ? [['Cancelada em', formatDateTime(invoice.canceledAt)] as [string, string]] : []),
+        ['Número', String(payment.id)],
+        ['Emitida em', formatDateTime(payment.paidAt)],
       ]);
       section('Prestador', [
         ['Nome', PROVIDER_NAME],
         ['CNPJ', PROVIDER_DOCUMENT],
       ]);
       section('Tomador', [
-        ['Nome', invoice.customerName],
-        ['CPF/CNPJ', formatTaxDocument(invoice.customerDocument)],
+        ['Nome', payment.customerName],
+        ['CPF/CNPJ', formatTaxDocument(payment.customerDocument)],
       ]);
       section('Serviço', [
-        ['Descrição', invoice.description],
-        ['Valor do serviço', formatMoney(invoice.amountCents)],
-        [`ISS (${(invoice.issRateBps / 100).toLocaleString('pt-BR')}%, ilustrativo)`, formatMoney(invoice.issAmountCents)],
+        ['Descrição', describe(payment)],
+        ['Valor do serviço', formatMoney(payment.amountCents)],
+        [`ISS (${(ISS_RATE_BPS / 100).toLocaleString('pt-BR')}%, ilustrativo)`, formatMoney(this.calculateIss(payment.amountCents))],
       ]);
 
       doc.end();

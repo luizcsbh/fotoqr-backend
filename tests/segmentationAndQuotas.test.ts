@@ -3,6 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { generateJWT } from '../src/services/auth.service.js';
 import { planService, DEFAULT_PLANS, AccountContext } from '../src/services/plan.service.js';
+import { paymentGateway } from '../src/services/paymentGateway.service.js';
 import { quotaService, QuotaExceededError } from '../src/services/quota.service.js';
 import { aiQuotaService } from '../src/services/aiQuota.service.js';
 import { eventService } from '../src/services/event.service.js';
@@ -311,6 +312,8 @@ describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
     expect(previewRes.body.data.allowed).toBe(false);
     expect(previewRes.body.data.blockers[0].code).toBe('MIGRATION_STORAGE_EXCEEDS_LIMIT');
 
+    // Without a gateway (production), the plan is activated without payment
+    vi.spyOn(paymentGateway, 'get').mockReturnValue(null);
     const selectSpy = vi.spyOn(planService, 'selectPlanForUser').mockResolvedValueOnce({
       context: makeContext('company_pro'),
       migration: { eventsPaused: 0, membersRemoved: 0 },
