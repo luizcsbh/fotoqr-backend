@@ -2,8 +2,8 @@ import { randomUUID } from 'crypto';
 
 /**
  * Simulated payment gateway: decides the outcome of a charge without contacting anyone. It never
- * receives card numbers, only the token of one of the fictitious cards below, and the Pix and boleto
- * codes it returns are not payable.
+ * receives card data: the browser recognizes the fictitious numbers below and sends only the token. The
+ * Pix and boleto codes it returns are not payable.
  */
 
 export type PaymentMethod = 'pix' | 'card' | 'boleto';
@@ -12,15 +12,16 @@ export const PAYMENT_METHODS: PaymentMethod[] = ['pix', 'card', 'boleto'];
 interface SimulatedCard {
   token: string;
   label: string;
-  last4: string;
+  /** Widely published test number, not a real account. */
+  number: string;
   declineReason: string | null;
 }
 
 export const SIMULATED_CARDS: SimulatedCard[] = [
-  { token: 'sim_card_approved', label: 'Pagamento aprovado', last4: '1111', declineReason: null },
-  { token: 'sim_card_declined', label: 'Recusado pelo banco', last4: '0002', declineReason: 'Cartão recusado pelo banco emissor.' },
-  { token: 'sim_card_no_funds', label: 'Saldo insuficiente', last4: '9995', declineReason: 'Saldo ou limite insuficiente.' },
-  { token: 'sim_card_expired', label: 'Cartão vencido', last4: '0069', declineReason: 'Cartão vencido.' },
+  { token: 'sim_card_approved', label: 'Pagamento aprovado', number: '4111111111111111', declineReason: null },
+  { token: 'sim_card_declined', label: 'Recusado pelo banco', number: '4000000000000002', declineReason: 'Cartão recusado pelo banco emissor.' },
+  { token: 'sim_card_no_funds', label: 'Saldo insuficiente', number: '4000000000009995', declineReason: 'Saldo ou limite insuficiente.' },
+  { token: 'sim_card_expired', label: 'Cartão vencido', number: '4000000000000069', declineReason: 'Cartão vencido.' },
 ];
 
 export interface GatewayCharge {
@@ -49,7 +50,7 @@ export const paymentSimulator = {
         status: card.declineReason ? 'declined' : 'approved',
         failureReason: card.declineReason,
         paymentCode: null,
-        cardLast4: card.last4,
+        cardLast4: card.number.slice(-4),
         expiresAt: null,
       };
     }

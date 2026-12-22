@@ -126,6 +126,11 @@ describe('billing routes', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ accountType: 'company', acceptPolicy: true });
     expect(typeRes.status).toBe(402);
+
+    const registerRes = await request(app)
+      .post('/api/auth/register')
+      .send({ name: 'Ana', email: 'nao-criar@fotoqr.local', password: 'Senha@12345', planSlug: 'company_pro' });
+    expect(registerRes.status).toBe(402);
     expect(select).not.toHaveBeenCalled();
   });
 
@@ -145,6 +150,18 @@ describe('billing routes', () => {
     expect((await post({ method: 'card', cardToken: '4111111111111111' })).body.code).toBe('INVALID_TEST_CARD');
     expect((await post({ customerName: '' })).body.code).toBe('INVALID_CUSTOMER_NAME');
     expect((await post({ customerDocument: '123' })).body.code).toBe('INVALID_DOCUMENT');
+
+    // The current plan can only be paid for while it is on trial
+    vi.spyOn(planService, 'previewPlanMigration').mockResolvedValue({
+      direction: 'same',
+      allowed: true,
+      blockers: [],
+      warnings: [{ code: 'STOP', message: 'Chegou à próxima regra' }],
+    } as never);
+    getContext.mockResolvedValue({ ...context, subscription: { status: 'active' } } as never);
+    expect((await post({})).body.code).toBe('PLAN_ALREADY_ACTIVE');
+    getContext.mockResolvedValue({ ...context, subscription: { status: 'trialing' } } as never);
+    expect((await post({})).body.code).toBe('MIGRATION_CONFIRMATION_REQUIRED');
 
     getContext.mockResolvedValue({ organization: { id: 77, memberRole: 'admin' } } as never);
     expect((await post({})).status).toBe(403);

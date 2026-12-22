@@ -67,9 +67,15 @@ async function transition(
 }
 
 /** Throws when the plan policy blocks the change, or when its effects were not accepted. */
-async function assertPlanChangeAllowed(userId: number, planSlug: string, acceptPolicy: boolean): Promise<void> {
+async function assertPlanChangeAllowed(
+  userId: number,
+  ctx: AccountContext,
+  planSlug: string,
+  acceptPolicy: boolean
+): Promise<void> {
   const preview = await planService.previewPlanMigration(userId, planSlug);
-  if (preview.direction === 'same') {
+  // During the trial, paying for the current plan is how the customer subscribes to it
+  if (preview.direction === 'same' && ctx.subscription.status !== 'trialing') {
     throw new PlanServiceError('Este já é o plano em uso.', 409, 'PLAN_ALREADY_ACTIVE');
   }
   if (!preview.allowed) {
@@ -116,7 +122,7 @@ export const billingService = {
     const enabled = this.isSimulatorEnabled();
     return {
       simulatorEnabled: enabled,
-      cards: enabled ? SIMULATED_CARDS.map(({ token, label, last4 }) => ({ token, label, last4 })) : [],
+      cards: enabled ? SIMULATED_CARDS.map(({ token, label, number }) => ({ token, label, number })) : [],
     };
   },
 
@@ -152,7 +158,7 @@ export const billingService = {
 
     const plan: Plan = await planService.getPlanBySlug(typeof input.planSlug === 'string' ? input.planSlug : '');
     // Policy first: Enterprise has no price either, and its message says how to hire it
-    await assertPlanChangeAllowed(userId, plan.slug, input.acceptPolicy === true);
+    await assertPlanChangeAllowed(userId, ctx, plan.slug, input.acceptPolicy === true);
     if (plan.priceCents <= 0) {
       throw new PlanServiceError('Este plano não exige pagamento.', 400, 'PLAN_IS_FREE');
     }
@@ -213,7 +219,7 @@ export const billingService = {
     }
 
     // The effects on the account were accepted at checkout, but it may have changed since then
-    await assertPlanChangeAllowed(userId, payment.planSlug, true);
+    await assertPlanChangeAllowed(userId, ctx, payment.planSlug, true);
     return settle(payment, userId);
   },
 
