@@ -31,7 +31,7 @@ const WINDOW = 15 * MINUTE;
 const REPEAT_AFTER = 60 * MINUTE;
 /** Whoever causes alerts on purpose must not turn the platform into a mail cannon. */
 const MAX_EMAILS_PER_HOUR = 30;
-const CHANGE_PASSWORD = 'Se não foi você, troque sua senha agora em "Meu perfil" e ative a verificação em duas etapas.';
+const CHANGE_PASSWORD = 'Se não foi você, troque sua senha agora em "Minha conta" e ative a verificação em duas etapas.';
 
 /**
  * Behind Netlify's proxy the address is only the visitor's when the redirects are signed (see
@@ -297,7 +297,7 @@ async function sendEmail(to: Person, alert: Alert, message: string, isOwner: boo
     return;
   }
   sentEmails.push(Date.now());
-  const path = isOwner ? '/profile' : '/admin/auditoria?tipo=alertas';
+  const path = isOwner ? '/conta' : '/admin/auditoria?tipo=alertas';
   await deliveryService
     .sendMail({
       to: to.email,
@@ -307,7 +307,7 @@ async function sendEmail(to: Person, alert: Alert, message: string, isOwner: boo
         <p>Olá, ${escapeHtml(to.name)}.</p>
         <p>${escapeHtml(message)}</p>
         <p>Data: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (horário de Brasília)</p>
-        <p><a href="${env.FRONTEND_URL}${path}">${isOwner ? 'Abrir meu perfil' : 'Ver os alertas'}</a></p>
+        <p><a href="${env.FRONTEND_URL}${path}">${isOwner ? 'Abrir minha conta' : 'Ver os alertas'}</a></p>
       `,
     })
     .catch((error) => logger.error('[alertas] Falha ao enviar e-mail de alerta:', error));

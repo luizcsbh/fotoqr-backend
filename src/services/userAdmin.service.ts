@@ -159,6 +159,7 @@ async function loadPlanMetaByOrgIds(orgIds: number[]) {
       planName: plans.name,
       subscriptionStatus: subscriptions.status,
       currentPeriodEnd: subscriptions.currentPeriodEnd,
+      canceledAt: subscriptions.canceledAt,
       storageLimitBytes: plans.storageLimitBytes,
       extraStorageBytes: subscriptions.extraStorageBytes,
       aiCreditsMonthly: plans.aiCreditsMonthly,
@@ -177,7 +178,7 @@ async function loadPlanMetaByOrgIds(orgIds: number[]) {
       map.set(r.organizationId, {
         planSlug: r.planSlug,
         planName: r.planName,
-        subscriptionStatus: isTermOver(r.subscriptionStatus ?? '', r.currentPeriodEnd) ? 'past_due' : r.subscriptionStatus || 'active',
+        subscriptionStatus: isTermOver(r.subscriptionStatus ?? '', r.currentPeriodEnd) ? (r.subscriptionStatus === 'canceled' || r.canceledAt ? 'canceled' : 'past_due') : r.subscriptionStatus || 'active',
         storageBytesUsed: Number(r.storageBytesUsed ?? 0),
         storageLimitBytes: Number(r.storageLimitBytes ?? 0) + Number(r.extraStorageBytes ?? 0),
         aiCreditsUsed: Number(r.aiCreditsUsed ?? 0),
@@ -226,7 +227,7 @@ async function assertEmailAvailable(email: string, exceptUserId?: number): Promi
 /** Nobody manages their own account here (checked before any database access). */
 function assertNotSelf(actorId: number, userId: number): void {
   if (userId === actorId) {
-    throw new UserAdminError('Você não pode alterar a sua própria conta por aqui. Use a página Meu perfil.', 400);
+    throw new UserAdminError('Você não pode alterar a sua própria conta por aqui. Use a página Minha conta.', 400);
   }
 }
 

@@ -218,6 +218,8 @@ export interface AccountContext {
     /** Plan subscribed to: differs from `plan` once the trial or the paid term is over. */
     planSlug: string;
     planName: string;
+    /** Asked for by the customer; the plan stays until currentPeriodEnd. */
+    canceledAt: Date | null;
     /** The next term may be paid for: the current one is ending or over. */
     renewable: boolean;
     extraStorageBytes: number;
@@ -239,6 +241,8 @@ export interface PlanMigrationPreview {
   fromPlan: {
     slug: string;
     name: string;
+    priceCents: number;
+    billingInterval: string;
     segment: AccountType;
     storageLimitBytes: number;
     aiCreditsLimit: number;
@@ -248,12 +252,16 @@ export interface PlanMigrationPreview {
   toPlan: {
     slug: string;
     name: string;
+    priceCents: number;
+    billingInterval: string;
     segment: AccountType;
     storageLimitBytes: number;
     aiCreditsLimit: number;
     maxActiveEvents: number | null;
     maxMembers: number | null;
   };
+  /** The change starts at once; the end of the paid term it replaces, whose remaining days are lost. */
+  losesTermUntil: Date | null;
   direction: 'upgrade' | 'downgrade' | 'lateral' | 'same';
   blockers: Array<{ code: string; message: string }>;
   warnings: Array<{ code: string; message: string }>;
@@ -638,7 +646,7 @@ export const planService = {
     let effectiveStatus = subRow.subscription.status;
     const termEnd = subRow.subscription.currentPeriodEnd;
     if (isTermOver(effectiveStatus, termEnd)) {
-      effectiveStatus = 'past_due';
+      effectiveStatus = effectiveStatus === 'canceled' || subRow.subscription.canceledAt ? 'canceled' : 'past_due';
       effectivePlan = await this.getPlanBySlug('personal_free');
     }
 
@@ -680,6 +688,7 @@ export const planService = {
         currentPeriodEnd: termEnd,
         planSlug: subRow.plan.slug,
         planName: subRow.plan.name,
+        canceledAt: subRow.subscription.canceledAt,
         renewable:
           subRow.plan.priceCents > 0 &&
           subRow.subscription.status === 'active' &&
@@ -832,6 +841,8 @@ export const planService = {
       fromPlan: {
         slug: ctx.plan.slug,
         name: ctx.plan.name,
+        priceCents: ctx.plan.priceCents,
+        billingInterval: ctx.plan.billingInterval,
         segment: ctx.plan.segment,
         storageLimitBytes: ctx.usage.storageLimitBytes,
         aiCreditsLimit: ctx.usage.aiCreditsLimit,
@@ -841,12 +852,15 @@ export const planService = {
       toPlan: {
         slug: targetPlan.slug,
         name: targetPlan.name,
+        priceCents: targetPlan.priceCents,
+        billingInterval: targetPlan.billingInterval,
         segment: targetPlan.segment === 'company' ? 'company' : 'personal',
         storageLimitBytes: targetStorageLimit,
         aiCreditsLimit: targetAiLimit,
         maxActiveEvents: targetPlan.maxActiveEvents,
         maxMembers: targetPlan.maxMembers,
       },
+      losesTermUntil: direction !== 'same' && ctx.subscription.status === 'active' ? ctx.subscription.currentPeriodEnd : null,
       direction,
       blockers,
       warnings,
@@ -950,6 +964,8 @@ export const planService = {
           status: 'active',
           currentPeriodStart: now,
           currentPeriodEnd: periodEnd,
+          canceledAt: null,
+          cancelReason: null,
           updatedAt: now,
         })
         .where(eq(subscriptions.organizationId, organizationId));
@@ -1068,9 +1084,17 @@ export const planService = {
         .where(eq(users.defaultOrganizationId, organizationId));
     }
 
-    if (options.status) {
-      updates.status = options.status;
-      if (options.status !== 'trialing') {
+    let status = options.status;
+    if (!status && options.planSlug) {
+      // A plan granted to a subscription that is over must take effect
+      const [current] = await db.select().from(subscriptions).where(eq(subscriptions.organizationId, organizationId)).limit(1);
+      if (current && (current.canceledAt || isTermOver(current.status, current.currentPeriodEnd))) status = 'manual_grant';
+    }
+    if (status) {
+      updates.status = status;
+      updates.canceledAt = status === 'canceled' ? now : null;
+      updates.cancelReason = null;
+      if (status !== 'trialing') {
         updates.currentPeriodEnd = null;
       }
     }

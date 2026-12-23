@@ -941,6 +941,9 @@ export const subscriptions = pgTable(
     extraAiCredits: integer('extra_ai_credits').default(0).notNull(),
     externalCustomerId: varchar('external_customer_id', { length: 255 }),
     externalSubscriptionId: varchar('external_subscription_id', { length: 255 }),
+    // Set when the customer cancels; the plan stays until currentPeriodEnd
+    canceledAt: timestamp('canceled_at', { withTimezone: true }),
+    cancelReason: varchar('cancel_reason', { length: 500 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -1017,6 +1020,7 @@ export const planPayments = pgTable(
   (table) => [
     index('plan_payments_org_idx').on(table.organizationId),
     uniqueIndex('plan_payments_gateway_idx').on(table.gatewayId),
+    uniqueIndex('plan_payments_one_pending_idx').on(table.organizationId).where(sql`status = 'pending'`),
   ]
 );
 

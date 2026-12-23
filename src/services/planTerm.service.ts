@@ -17,9 +17,11 @@ type Stage = '7_days' | '1_day' | 'over';
 
 const formatDate = (date: Date) => date.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
-function describe(stage: Stage, isTrial: boolean, planName: string, end: Date): { level: string; title: string; message: string } {
+function describe(stage: Stage, isTrial: boolean, planName: string, end: Date, isCanceled: boolean): { level: string; title: string; message: string } {
   const what = isTrial ? `O teste do plano ${planName}` : `O plano ${planName}`;
-  const next = paymentGateway.get()
+  const next = isCanceled
+    ? 'Você pode contratar de novo quando quiser.'
+    : paymentGateway.get()
     ? isTrial ? 'Contrate o plano para continuar com os recursos dele.' : 'Renove para continuar com os recursos dele.'
     : 'Para continuar com ele, fale com a equipe FotoQR.';
   if (stage === 'over') {
@@ -47,6 +49,7 @@ export async function processPlanTerms(now: Date = new Date()): Promise<{ notice
         organizationId: subscriptions.organizationId,
         status: subscriptions.status,
         end: subscriptions.currentPeriodEnd,
+        canceledAt: subscriptions.canceledAt,
         planSlug: plans.slug,
         planName: plans.name,
         userId: users.id,
@@ -71,6 +74,8 @@ export async function processPlanTerms(now: Date = new Date()): Promise<{ notice
       const end = row.end!;
       const remaining = end.getTime() - now.getTime();
       const stage: Stage = remaining <= 0 ? 'over' : remaining <= DAY ? '1_day' : '7_days';
+      // Whoever canceled already knows the date: only the end itself is announced
+      if (row.canceledAt && stage !== 'over') continue;
       const key = `${row.organizationId}:${end.toISOString()}:${stage}`;
       // In the audit trail, not in the notifications: those can be deleted by the user
       const [sent] = await db
@@ -80,7 +85,7 @@ export async function processPlanTerms(now: Date = new Date()): Promise<{ notice
         .limit(1);
       if (sent) continue;
 
-      const { level, title, message } = describe(stage, row.status === 'trialing', row.planName, end);
+      const { level, title, message } = describe(stage, row.status === 'trialing', row.planName, end, row.canceledAt !== null);
       await recordAudit({
         actor: { id: row.userId, email: row.email, name: row.userName },
         action: 'PLAN_TERM_NOTICE',

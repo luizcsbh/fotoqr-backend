@@ -21,7 +21,12 @@ export function paidTermEnd(billingInterval: string, start: Date): Date | null {
   return null;
 }
 
-/** A term with an end (trial or paid) that has passed. Plans granted by an administrator have no end. */
+/**
+ * Whether the subscription no longer gives the benefits of its plan: the trial or paid term has passed,
+ * it was canceled, or an administrator marked it as past due. Plans granted have no end.
+ */
 export function isTermOver(status: string, end: Date | null, now = Date.now()): boolean {
+  if (status === 'past_due') return true;
+  if (status === 'canceled') return end === null || new Date(end).getTime() <= now;
   return (status === 'trialing' || status === 'active') && end !== null && new Date(end).getTime() <= now;
 }

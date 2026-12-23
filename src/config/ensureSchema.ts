@@ -6,7 +6,6 @@ import { users } from '../models/schema.js';
 import { logger } from '../utils/logger.js';
 import { planService } from '../services/plan.service.js';
 import { quotaService } from '../services/quota.service.js';
-import { paymentGateway } from '../services/paymentGateway.service.js';
 import { isSuperAdminEmail } from '../middleware/rbac.js';
 import { widenEncryptedColumns } from '../services/dataEncryption.service.js';
 
@@ -429,6 +428,9 @@ export async function ensureSchema(): Promise<void> {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_org_unique_idx ON subscriptions(organization_id);
       CREATE INDEX IF NOT EXISTS subscriptions_plan_id_idx ON subscriptions(plan_id);
+      -- Cancellation by the customer (see migration 0025)
+      ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS canceled_at TIMESTAMPTZ;
+      ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(500);
 
       CREATE TABLE IF NOT EXISTS organization_usage (
         organization_id INTEGER PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
@@ -506,36 +508,39 @@ export async function ensureSchema(): Promise<void> {
     logger.error('Falha ao aplicar ajustes de schema na inicialização (planos, organizações e quotas):', err);
   }
 
-  if (paymentGateway.get()) {
-    try {
-      // Payments of the plans (see migration 0023)
-      await db.execute(sql.raw(`
-        CREATE TABLE IF NOT EXISTS plan_payments (
-          id SERIAL PRIMARY KEY,
-          organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          gateway_id VARCHAR(100),
-          plan_slug VARCHAR(50) NOT NULL,
-          plan_name VARCHAR(120) NOT NULL,
-          amount_cents INTEGER NOT NULL,
-          method VARCHAR(20) NOT NULL,
-          status VARCHAR(20) NOT NULL DEFAULT 'pending',
-          failure_reason TEXT,
-          payment_code TEXT,
-          card_last4 VARCHAR(4),
-          customer_name VARCHAR(255) NOT NULL,
-          customer_document VARCHAR(14) NOT NULL,
-          expires_at TIMESTAMPTZ,
-          paid_at TIMESTAMPTZ,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS plan_payments_org_idx ON plan_payments(organization_id);
-        CREATE UNIQUE INDEX IF NOT EXISTS plan_payments_gateway_idx ON plan_payments(gateway_id);
-      `));
-    } catch (err) {
-      logger.error('Falha ao aplicar ajustes de schema na inicialização (pagamentos dos planos):', err);
-    }
+  try {
+    // Payments of the plans (see migration 0023)
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS plan_payments (
+        id SERIAL PRIMARY KEY,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        gateway_id VARCHAR(100),
+        plan_slug VARCHAR(50) NOT NULL,
+        plan_name VARCHAR(120) NOT NULL,
+        amount_cents INTEGER NOT NULL,
+        method VARCHAR(20) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'pending',
+        failure_reason TEXT,
+        payment_code TEXT,
+        card_last4 VARCHAR(4),
+        customer_name VARCHAR(255) NOT NULL,
+        customer_document VARCHAR(14) NOT NULL,
+        expires_at TIMESTAMPTZ,
+        paid_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS plan_payments_org_idx ON plan_payments(organization_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS plan_payments_gateway_idx ON plan_payments(gateway_id);
+      -- One open charge per account (see migration 0025)
+      UPDATE plan_payments p SET status = 'canceled', updated_at = NOW()
+        WHERE p.status = 'pending'
+          AND EXISTS (SELECT 1 FROM plan_payments n WHERE n.organization_id = p.organization_id AND n.status = 'pending' AND n.id > p.id);
+      CREATE UNIQUE INDEX IF NOT EXISTS plan_payments_one_pending_idx ON plan_payments(organization_id) WHERE status = 'pending';
+    `));
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (pagamentos dos planos):', err);
   }
 
   try {

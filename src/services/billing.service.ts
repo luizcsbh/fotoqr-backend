@@ -1,7 +1,8 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { Plan, PlanPayment, planPayments } from '../models/schema.js';
 import { isValidTaxDocument, normalizeTaxDocument } from '../utils/taxDocument.js';
+import { isUniqueViolation } from '../utils/dbErrors.js';
 import { logger } from '../utils/logger.js';
 import { recordAudit } from './audit.service.js';
 import { GatewayCharge, paymentGateway, PaymentMethod } from './paymentGateway.service.js';
@@ -15,6 +16,9 @@ export interface CheckoutInput {
   customerDocument?: unknown;
   acceptPolicy?: unknown;
 }
+
+/** After this, a charge without an answer from the gateway is considered lost. */
+const SENDING_TIMEOUT_MS = 2 * 60 * 1000;
 
 async function requireBillingAccount(userId: number, ownerOnly: boolean): Promise<AccountContext> {
   const ctx = await planService.getAccountContextForUser(userId);
@@ -159,11 +163,18 @@ export const billingService = {
       throw new PlanServiceError('Este plano não exige pagamento.', 400, 'PLAN_IS_FREE');
     }
 
-    // A new checkout replaces the one left open
+    // A new checkout replaces the one left open, but never one still being sent to the gateway: with a
+    // double click, the second request would drop a charge that is about to be paid
     await db
       .update(planPayments)
       .set({ status: 'canceled', updatedAt: new Date() })
-      .where(and(eq(planPayments.organizationId, ctx.organization.id), eq(planPayments.status, 'pending')));
+      .where(
+        and(
+          eq(planPayments.organizationId, ctx.organization.id),
+          eq(planPayments.status, 'pending'),
+          or(isNotNull(planPayments.gatewayId), lt(planPayments.createdAt, new Date(Date.now() - SENDING_TIMEOUT_MS)))
+        )
+      );
 
     const [created] = await db
       .insert(planPayments)
@@ -177,7 +188,14 @@ export const billingService = {
         customerName,
         customerDocument,
       })
-      .returning();
+      .returning()
+      .catch((error: unknown) => {
+        // Only one open charge per account (plan_payments_one_pending_idx)
+        if (isUniqueViolation(error)) {
+          throw new PlanServiceError('Já existe um pagamento em andamento. Aguarde alguns instantes.', 409, 'PAYMENT_IN_PROGRESS');
+        }
+        throw error;
+      });
 
     let charge: GatewayCharge;
     try {
@@ -208,16 +226,22 @@ export const billingService = {
     return payment;
   },
 
-  async listPayments(userId: number): Promise<PlanPayment[]> {
+  async listPayments(userId: number, page = 1, limit = 10): Promise<{ items: PlanPayment[]; total: number; page: number; totalPages: number }> {
     const ctx = await requireBillingAccount(userId, false);
     const payments = await db
       .select()
       .from(planPayments)
       .where(eq(planPayments.organizationId, ctx.organization.id))
       .orderBy(desc(planPayments.id))
-      .limit(50);
+      .limit(limit)
+      .offset((page - 1) * limit);
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(planPayments)
+      .where(eq(planPayments.organizationId, ctx.organization.id));
     // One payment that cannot be settled must not hide the others
-    return Promise.all(payments.map((payment) => syncWithGateway(payment).catch(() => payment)));
+    const items = await Promise.all(payments.map((payment) => syncWithGateway(payment).catch(() => payment)));
+    return { items, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
   },
 
   async getPayment(userId: number, paymentId: number): Promise<PlanPayment> {
@@ -228,7 +252,11 @@ export const billingService = {
       .where(and(eq(planPayments.id, paymentId), eq(planPayments.organizationId, ctx.organization.id)))
       .limit(1);
     if (!payment) throw new PlanServiceError('Pagamento não encontrado.', 404, 'PAYMENT_NOT_FOUND');
-    return syncWithGateway(payment);
+    // While the gateway does not answer, the payment stays as it is and the next check tries again
+    return syncWithGateway(payment).catch((error: unknown) => {
+      logger.error(`Não foi possível consultar o pagamento ${payment.id} no gateway:`, error);
+      return payment;
+    });
   },
 
   /** What the browser gets: no internal fields. */

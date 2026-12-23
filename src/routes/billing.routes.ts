@@ -4,6 +4,7 @@ import { auditContext, recordAudit } from '../services/audit.service.js';
 import { billingService } from '../services/billing.service.js';
 import { paymentGateway } from '../services/paymentGateway.service.js';
 import { PlanServiceError } from '../services/plan.service.js';
+import { subscriptionService } from '../services/subscription.service.js';
 import { testInvoice } from '../services/testInvoice.service.js';
 
 const router = Router();
@@ -21,17 +22,71 @@ router.get('/config', (_req: Request, res: Response) => {
   res.status(200).json({ success: true, data: billingService.getConfig() });
 });
 
-// Everything below only exists while there is a gateway (never in production)
-router.use((_req: Request, res: Response, next: NextFunction) => {
+/** Paying only exists while there is a gateway (never in production, for now). */
+const requireGateway = (_req: Request, res: Response, next: NextFunction) => {
   if (paymentGateway.get()) return next();
   res.status(404).json({ success: false, code: 'PAYMENT_UNAVAILABLE', error: 'O pagamento online não está disponível.' });
-});
+};
 router.use(authenticateToken);
 
+/** GET /api/billing/subscription — the subscription of the signed-in account and what can be done with it. */
+router.get('/subscription', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.status(200).json({ success: true, data: await subscriptionService.get(req.user!.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** POST /api/billing/subscription/cancel — Body: { reason? } */
+router.post('/subscription/cancel', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { changed, planName, accessUntil } = await subscriptionService.cancel(req.user!.id, req.body?.reason);
+    if (changed) {
+      await recordAudit({
+        ...auditContext(req),
+        action: 'SUBSCRIPTION_CANCEL',
+        entityType: 'subscription',
+        description: `Assinatura do plano ${planName} cancelada pelo cliente`,
+        metadata: { accessUntil },
+      });
+    }
+    res.status(200).json({ success: true, data: await subscriptionService.get(req.user!.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** POST /api/billing/subscription/resume — undoes the cancellation while the term is running. */
+router.post('/subscription/resume', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { planName } = await subscriptionService.resume(req.user!.id);
+    await recordAudit({
+      ...auditContext(req),
+      action: 'SUBSCRIPTION_RESUME',
+      entityType: 'subscription',
+      description: `Cancelamento do plano ${planName} desfeito pelo cliente`,
+    });
+    res.status(200).json({ success: true, data: await subscriptionService.get(req.user!.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const toPage = (value: unknown, fallback: number, max: number): number => {
+  const page = Number(value);
+  return Number.isSafeInteger(page) && page >= 1 ? Math.min(page, max) : fallback;
+};
+
+/** GET /api/billing/payments?page&limit — newest first. */
 router.get('/payments', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const payments = await billingService.listPayments(req.user!.id);
-    res.status(200).json({ success: true, data: payments.map(billingService.toResponse) });
+    const { items, ...pagination } = await billingService.listPayments(
+      req.user!.id,
+      toPage(req.query.page, 1, 100_000),
+      toPage(req.query.limit, 10, 50)
+    );
+    res.status(200).json({ success: true, data: items.map(billingService.toResponse), pagination });
   } catch (error) {
     next(error);
   }
@@ -63,7 +118,7 @@ router.get('/payments/:id/invoice.:format(pdf|xml)', async (req: Request, res: R
   }
 });
 
-router.post('/checkout', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/checkout', requireGateway, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const payment = await billingService.checkout(req.user!.id, req.body ?? {});
     await recordAudit({
