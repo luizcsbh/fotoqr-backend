@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { and, desc, eq, ne, sql, SQL, inArray } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { events, photos, users, plans, subscriptions, organizationUsage, organizations, AccountType } from '../models/schema.js';
+import { isTermOver } from '../utils/planTerm.js';
 import { effectiveRole, isSuperAdminEmail } from '../middleware/rbac.js';
 import { forgetTokenVersion } from '../middleware/auth.js';
 import { localStorageService } from './local.storage.service.js';
@@ -157,6 +158,7 @@ async function loadPlanMetaByOrgIds(orgIds: number[]) {
       planSlug: plans.slug,
       planName: plans.name,
       subscriptionStatus: subscriptions.status,
+      currentPeriodEnd: subscriptions.currentPeriodEnd,
       storageLimitBytes: plans.storageLimitBytes,
       extraStorageBytes: subscriptions.extraStorageBytes,
       aiCreditsMonthly: plans.aiCreditsMonthly,
@@ -175,7 +177,7 @@ async function loadPlanMetaByOrgIds(orgIds: number[]) {
       map.set(r.organizationId, {
         planSlug: r.planSlug,
         planName: r.planName,
-        subscriptionStatus: r.subscriptionStatus || 'active',
+        subscriptionStatus: isTermOver(r.subscriptionStatus ?? '', r.currentPeriodEnd) ? 'past_due' : r.subscriptionStatus || 'active',
         storageBytesUsed: Number(r.storageBytesUsed ?? 0),
         storageLimitBytes: Number(r.storageLimitBytes ?? 0) + Number(r.extraStorageBytes ?? 0),
         aiCreditsUsed: Number(r.aiCreditsUsed ?? 0),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { ChargeRequest, ChargeStatus, GatewayCharge, PaymentGateway } from './paymentGateway.service.js';
+import type { ChargeRequest, ChargeResult, GatewayCharge, PaymentGateway } from './paymentGateway.service.js';
 
 /**
  * Test payment gateway: decides the outcome of a charge without contacting anyone. The Pix and boleto
@@ -21,18 +21,16 @@ export const testPaymentGateway: PaymentGateway = {
   methods: ['card', 'pix', 'boleto'],
   testCards: TEST_CARDS.map(({ token, label, number }) => ({ token, label, number })),
 
-  async createCharge({ method, cardToken }: ChargeRequest): Promise<GatewayCharge> {
-    // The creation time goes in the id, so that getChargeStatus needs no storage
-    const gatewayId = `test_${Date.now()}_${randomUUID()}`;
+  async createCharge({ method, amountCents, cardToken }: ChargeRequest): Promise<GatewayCharge> {
+    // The creation time and the amount go in the id, so that getCharge needs no storage
+    const gatewayId = `test_${Date.now()}_${amountCents}_${randomUUID()}`;
     if (method === 'card') {
       const card = TEST_CARDS.find((item) => item.token === cardToken);
       if (!card) return { gatewayId, status: 'failed', failureReason: 'Use um dos cartões de teste.' };
-      return {
-        gatewayId,
-        status: card.declineReason ? 'failed' : 'paid',
-        failureReason: card.declineReason ?? undefined,
-        cardLast4: card.number.slice(-4),
-      };
+      const cardLast4 = card.number.slice(-4);
+      return card.declineReason
+        ? { gatewayId, status: 'failed', failureReason: card.declineReason, cardLast4 }
+        : { gatewayId, status: 'paid', paidAmountCents: amountCents, cardLast4 };
     }
     return {
       gatewayId,
@@ -45,8 +43,9 @@ export const testPaymentGateway: PaymentGateway = {
     };
   },
 
-  async getChargeStatus(gatewayId: string): Promise<ChargeStatus> {
-    const createdAt = Number(gatewayId.split('_')[1]);
-    return Date.now() - createdAt >= CONFIRMATION_DELAY_MS ? 'paid' : 'pending';
+  async getCharge(gatewayId: string): Promise<ChargeResult> {
+    const [, createdAt, amountCents] = gatewayId.split('_');
+    if (Date.now() - Number(createdAt) < CONFIRMATION_DELAY_MS) return { status: 'pending' };
+    return { status: 'paid', paidAmountCents: Number(amountCents) };
   },
 };

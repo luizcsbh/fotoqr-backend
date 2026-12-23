@@ -56,9 +56,9 @@ describe('test gateway', () => {
       const charge = await testPaymentGateway.createCharge({ method, amountCents: 9900 });
       expect(charge.status).toBe('pending');
       expect(charge.paymentCode).toContain('TESTE');
-      expect(await testPaymentGateway.getChargeStatus(charge.gatewayId)).toBe('pending');
+      expect(await testPaymentGateway.getCharge(charge.gatewayId)).toEqual({ status: 'pending' });
       vi.advanceTimersByTime(10_000);
-      expect(await testPaymentGateway.getChargeStatus(charge.gatewayId)).toBe('paid');
+      expect(await testPaymentGateway.getCharge(charge.gatewayId)).toEqual({ status: 'paid', paidAmountCents: 9900 });
     }
   });
 });
@@ -99,7 +99,7 @@ describe('billing routes', () => {
       methods: ['card', 'pix'],
       testCards: [],
       createCharge,
-      getChargeStatus: vi.fn(),
+      getCharge: vi.fn(),
     });
     vi.spyOn(planService, 'getPlanBySlug').mockImplementation(
       async (slug) => DEFAULT_PLANS.find((plan) => plan.slug === slug) as never

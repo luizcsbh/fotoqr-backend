@@ -13,23 +13,27 @@ export interface ChargeRequest {
   cardToken?: string;
 }
 
-export interface GatewayCharge {
+/** What was really received, as told by the gateway: the plan is only activated if it matches the charge. */
+export type ChargeResult =
+  | { status: 'paid'; paidAmountCents: number }
+  | { status: Exclude<ChargeStatus, 'paid'>; paidAmountCents?: undefined };
+
+export type GatewayCharge = ChargeResult & {
   gatewayId: string;
-  status: ChargeStatus;
   /** Shown to the customer when the charge fails. */
   failureReason?: string;
   /** Pix "copia e cola" or boleto line. */
   paymentCode?: string;
   cardLast4?: string;
   expiresAt?: Date;
-}
+};
 
 export interface PaymentGateway {
   methods: PaymentMethod[];
   /** Fictitious cards the payment page accepts. */
   testCards: Array<{ token: string; label: string; number: string }>;
   createCharge(request: ChargeRequest): Promise<GatewayCharge>;
-  getChargeStatus(gatewayId: string): Promise<ChargeStatus>;
+  getCharge(gatewayId: string): Promise<ChargeResult>;
 }
 
 export const paymentGateway = {

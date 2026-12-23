@@ -7,6 +7,7 @@ import { assertEncryptionKeyMatches } from './services/dataEncryption.service.js
 import { logModerationStatus } from './services/moderation.service.js';
 import { startModerationRetryJob } from './services/moderationRetry.service.js';
 import { startEventRetentionJob } from './services/eventRetention.service.js';
+import { startPlanTermJob } from './services/planTerm.service.js';
 import { startSatisfactionSurveyJob } from './services/satisfactionSurvey.service.js';
 
 async function startServer() {
@@ -38,6 +39,7 @@ async function startServer() {
   startModerationRetryJob();
   startEventRetentionJob();
   startSatisfactionSurveyJob();
+  startPlanTermJob();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     logger.info(`Servidor FotoQREventos rodando com sucesso na porta ${PORT} em 0.0.0.0`);

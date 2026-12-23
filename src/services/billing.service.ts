@@ -3,6 +3,7 @@ import { db } from '../config/database.js';
 import { Plan, PlanPayment, planPayments } from '../models/schema.js';
 import { isValidTaxDocument, normalizeTaxDocument } from '../utils/taxDocument.js';
 import { logger } from '../utils/logger.js';
+import { recordAudit } from './audit.service.js';
 import { GatewayCharge, paymentGateway, PaymentMethod } from './paymentGateway.service.js';
 import { AccountContext, planService, PlanServiceError } from './plan.service.js';
 
@@ -51,8 +52,8 @@ async function assertPlanChangeAllowed(
   acceptPolicy: boolean
 ): Promise<void> {
   const preview = await planService.previewPlanMigration(userId, planSlug);
-  // During the trial, paying for the current plan is how the customer subscribes to it
-  if (preview.direction === 'same' && ctx.subscription.status !== 'trialing') {
+  // Paying for the plan in use subscribes to it during the trial, and renews it when the term is ending
+  if (preview.direction === 'same' && ctx.subscription.status !== 'trialing' && !ctx.subscription.renewable) {
     throw new PlanServiceError('Este já é o plano em uso.', 409, 'PLAN_ALREADY_ACTIVE');
   }
   if (!preview.allowed) {
@@ -63,12 +64,30 @@ async function assertPlanChangeAllowed(
   }
 }
 
-/** Payment confirmed: activates the plan. Safe to call again for a payment already settled. */
-async function settle(payment: PlanPayment): Promise<PlanPayment> {
+/**
+ * Payment confirmed: activates the plan for one term, if the gateway received exactly what was charged.
+ * Safe to call again for a payment already settled.
+ */
+async function settle(payment: PlanPayment, paidAmountCents: number): Promise<PlanPayment> {
+  if (paidAmountCents !== payment.amountCents) {
+    const failureReason = 'O valor recebido é diferente do cobrado. Fale com a equipe FotoQR.';
+    const refused = await transition(payment.id, 'pending', { status: 'failed', failureReason });
+    if (!refused) return reload(payment.id);
+    logger.error(`Pagamento ${payment.id}: cobrados ${payment.amountCents} centavos, recebidos ${paidAmountCents}. Plano não ativado.`);
+    await recordAudit({
+      actor: { id: payment.userId },
+      action: 'PLAN_PAYMENT_MISMATCH',
+      entityType: 'plan_payment',
+      entityId: payment.id,
+      description: `Pagamento com valor diferente do cobrado: plano ${payment.planSlug} não ativado`,
+      metadata: { chargedCents: payment.amountCents, receivedCents: paidAmountCents, gatewayId: payment.gatewayId },
+    });
+    return refused;
+  }
   const paid = await transition(payment.id, 'pending', { status: 'paid', paidAt: new Date() });
   if (!paid) return reload(payment.id);
   try {
-    await planService.selectPlanForUser(paid.userId, paid.planSlug, undefined, true);
+    await planService.selectPlanForUser(paid.userId, paid.planSlug, undefined, true, true);
   } catch (error) {
     // Back to pending, so that the next status check tries again
     await transition(paid.id, 'paid', { status: 'pending', paidAt: null });
@@ -82,9 +101,9 @@ async function settle(payment: PlanPayment): Promise<PlanPayment> {
 async function syncWithGateway(payment: PlanPayment): Promise<PlanPayment> {
   const gateway = paymentGateway.get();
   if (!gateway || payment.status !== 'pending' || !payment.gatewayId) return payment;
-  const status = await gateway.getChargeStatus(payment.gatewayId);
+  const { status, paidAmountCents } = await gateway.getCharge(payment.gatewayId);
   if (status === 'pending') return payment;
-  if (status === 'paid') return settle(payment);
+  if (status === 'paid') return settle(payment, paidAmountCents);
   const failureReason = status === 'expired' ? 'Prazo de pagamento encerrado.' : 'Pagamento recusado.';
   return (await transition(payment.id, 'pending', { status, failureReason })) ?? reload(payment.id);
 }
@@ -181,7 +200,7 @@ export const billingService = {
       })
       .where(eq(planPayments.id, created.id))
       .returning();
-    if (charge.status === 'paid') return settle(payment);
+    if (charge.status === 'paid') return settle(payment, charge.paidAmountCents);
     if (charge.status === 'failed') {
       const failureReason = charge.failureReason ?? 'Pagamento recusado.';
       return (await transition(payment.id, 'pending', { status: 'failed', failureReason })) ?? reload(payment.id);

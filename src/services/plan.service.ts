@@ -14,6 +14,7 @@ import {
   OrganizationMemberRole,
 } from '../models/schema.js';
 import { logger } from '../utils/logger.js';
+import { isTermOver, paidTermEnd, RENEWAL_WINDOW_MS } from '../utils/planTerm.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -214,6 +215,11 @@ export interface AccountContext {
     status: string;
     currentPeriodStart: Date;
     currentPeriodEnd: Date | null;
+    /** Plan subscribed to: differs from `plan` once the trial or the paid term is over. */
+    planSlug: string;
+    planName: string;
+    /** The next term may be paid for: the current one is ending or over. */
+    renewable: boolean;
     extraStorageBytes: number;
     extraAiCredits: number;
   };
@@ -291,21 +297,24 @@ function isSameMonthUTC(a: Date, b: Date): boolean {
 
 export const planService = {
   /**
-   * Idempotently inserts or updates the catalog plans.
+   * Idempotently inserts or updates the catalog plans. The price is only written when the plan is
+   * created: from then on the database decides it (npm run set-plan-price).
    */
   async seedPlans(): Promise<void> {
     for (const def of DEFAULT_PLANS) {
-      const [existing] = await db.select({ id: plans.id }).from(plans).where(eq(plans.slug, def.slug)).limit(1);
+      const [existing] = await db.select({ id: plans.id, priceCents: plans.priceCents }).from(plans).where(eq(plans.slug, def.slug)).limit(1);
       if (!existing) {
         await db.insert(plans).values(def);
       } else {
+        if (existing.priceCents !== def.priceCents) {
+          logger.info(`Plano ${def.slug}: vale o preço do banco (${existing.priceCents} centavos), não o do código (${def.priceCents}).`);
+        }
         await db
           .update(plans)
           .set({
             name: def.name,
             description: def.description,
             segment: def.segment,
-            priceCents: def.priceCents,
             billingInterval: def.billingInterval,
             storageLimitBytes: def.storageLimitBytes,
             aiCreditsMonthly: def.aiCreditsMonthly,
@@ -624,14 +633,11 @@ export const planService = {
       }
     }
 
-    // If a company trial expired, downgrade its effective entitlements to personal_free until renewed
+    // If the trial or the paid term is over, downgrade its effective entitlements to personal_free until renewed
     let effectivePlan = normalizePlanForCurrentFeatures(subRow.plan);
     let effectiveStatus = subRow.subscription.status;
-    if (
-      effectiveStatus === 'trialing' &&
-      subRow.subscription.currentPeriodEnd &&
-      new Date(subRow.subscription.currentPeriodEnd).getTime() < Date.now()
-    ) {
+    const termEnd = subRow.subscription.currentPeriodEnd;
+    if (isTermOver(effectiveStatus, termEnd)) {
       effectiveStatus = 'past_due';
       effectivePlan = await this.getPlanBySlug('personal_free');
     }
@@ -671,7 +677,14 @@ export const planService = {
       subscription: {
         status: effectiveStatus,
         currentPeriodStart: subRow.subscription.currentPeriodStart,
-        currentPeriodEnd: subRow.subscription.currentPeriodEnd,
+        currentPeriodEnd: termEnd,
+        planSlug: subRow.plan.slug,
+        planName: subRow.plan.name,
+        renewable:
+          subRow.plan.priceCents > 0 &&
+          subRow.subscription.status === 'active' &&
+          termEnd !== null &&
+          termEnd.getTime() - Date.now() <= RENEWAL_WINDOW_MS,
         extraStorageBytes: Number(subRow.subscription.extraStorageBytes || 0),
         extraAiCredits: 0,
       },
@@ -876,7 +889,9 @@ export const planService = {
     userId: number,
     planSlug: string,
     companyName?: string,
-    acceptPolicy = false
+    acceptPolicy = false,
+    /** Confirmed payment: the plan is valid for one term. Without it, the plan has no end. */
+    paid = false
   ): Promise<{ context: AccountContext; migration: { eventsPaused: number; membersRemoved: number } }> {
     const preview = await this.previewPlanMigration(userId, planSlug);
 
@@ -908,6 +923,15 @@ export const planService = {
     const now = new Date();
     const nextType: AccountType = plan.segment === 'company' ? 'company' : 'personal';
 
+    let periodEnd: Date | null = null;
+    if (paid) {
+      const [current] = await db.select().from(subscriptions).where(eq(subscriptions.organizationId, organizationId)).limit(1);
+      const end = current?.currentPeriodEnd ?? null;
+      // Paid before the end: the days left are kept. A trial is replaced by the paid term.
+      const isEarlyRenewal = current?.planId === plan.id && current.status === 'active' && end !== null && end > now;
+      periodEnd = paidTermEnd(plan.billingInterval, isEarlyRenewal ? end : now);
+    }
+
     let eventsPaused = 0;
     let membersRemoved = 0;
 
@@ -925,7 +949,7 @@ export const planService = {
           planId: plan.id,
           status: 'active',
           currentPeriodStart: now,
-          currentPeriodEnd: null,
+          currentPeriodEnd: periodEnd,
           updatedAt: now,
         })
         .where(eq(subscriptions.organizationId, organizationId));

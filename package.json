@@ -12,6 +12,7 @@
     "dev:teste": "node scripts/dev-teste.mjs",
     "retention": "tsx src/scripts/process-event-retention.ts",
     "reset-2fa": "tsx src/scripts/reset-2fa.ts",
+    "set-plan-price": "tsx src/scripts/set-plan-price.ts",
     "encrypt-data": "tsx src/scripts/encrypt-data.ts",
     "test": "vitest run",
     "test:watch": "vitest",
