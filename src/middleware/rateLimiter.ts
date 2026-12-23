@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import rateLimit, { Options } from 'express-rate-limit';
 import { env } from '../config/env.js';
 import { extractToken } from './auth.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { twoFactorService } from '../services/twoFactor.service.js';
 
 /** An IPv6 connection owns a whole /64, so its addresses count as one. */
@@ -88,6 +89,21 @@ export const apiLimiter = rateLimit({
 
 const MINUTE = 60 * 1000;
 
+/** Records the moment someone is blocked: once per window, however much they insist. */
+const blockedHandler: Options['handler'] = async (req, res, _next, options) => {
+  const usage = (req as Request & { rateLimit?: { limit: number; used: number } }).rateLimit;
+  if (usage && usage.used === usage.limit + 1) {
+    const email: unknown = req.body?.email;
+    await recordAccess(req, {
+      ...(!req.user && { actor: typeof email === 'string' ? { id: 0, email: email.trim().toLowerCase().slice(0, 255) } : null }),
+      action: 'AUTH_RATE_LIMITED',
+      entityType: 'user',
+      description: `Bloqueio temporário por excesso de tentativas em ${req.baseUrl}${req.path}`,
+    });
+  }
+  res.status(options.statusCode).json(options.message);
+};
+
 /** Limiter that only counts requests that failed. */
 const failureLimiter = (windowMs: number, max: number, keyGenerator: Options['keyGenerator'], error: string) =>
   rateLimit({
@@ -95,6 +111,7 @@ const failureLimiter = (windowMs: number, max: number, keyGenerator: Options['ke
     max,
     keyGenerator,
     skipSuccessfulRequests: true,
+    handler: blockedHandler,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, error },

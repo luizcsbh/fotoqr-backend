@@ -1,7 +1,7 @@
 import { Request } from 'express';
 import { db } from '../config/database.js';
 import { auditLogs, eventAuditLogs, events, users, EventAuditLog } from '../models/schema.js';
-import { and, eq, desc, gte, lte, sql, SQL } from 'drizzle-orm';
+import { and, eq, desc, gte, inArray, lte, sql, SQL } from 'drizzle-orm';
 import { logger } from '../utils/logger.js';
 
 /** Who performed an action (null for anonymous guests; id 0 when only the e-mail is known). */
@@ -117,10 +117,43 @@ export async function getEventAuditLogs(eventId: number, limit = 100): Promise<E
     .limit(limit);
 }
 
+/** Recorded each time someone gets in, tries to, or takes data out. */
+const ACCESS_ACTIONS = [
+  'AUTH_LOGIN',
+  'AUTH_LOGIN_FAILED',
+  'AUTH_LOGIN_BLOCKED',
+  'AUTH_2FA_FAILED',
+  'AUTH_RATE_LIMITED',
+  'AUTH_LOGOUT',
+  'ACCESS_DENIED',
+  'STAFF_LINK_ACCESS',
+  'STAFF_LINK_FAILED',
+  'PASSWORD_RESET_REQUEST',
+  'PASSWORD_RESET',
+  'PASSWORD_CHANGE',
+  'TWO_FACTOR_ENABLE',
+  'TWO_FACTOR_DISABLE',
+  'TWO_FACTOR_RECOVERY_CODES',
+  'USER_REGISTER',
+  'DATA_EXPORT',
+];
+const REFUSED_ACTIONS = ['AUTH_LOGIN_FAILED', 'AUTH_LOGIN_BLOCKED', 'AUTH_2FA_FAILED', 'AUTH_RATE_LIMITED', 'ACCESS_DENIED', 'STAFF_LINK_FAILED'];
+
+/** Totals of the last 24 hours. */
+export async function getAccessSummary(): Promise<{ logins: number; refused: number; alerts: number }> {
+  const total = (actions: string[]) => sql<number>`count(*) filter (where ${inArray(auditLogs.action, actions)})::int`;
+  const [summary] = await db
+    .select({ logins: total(['AUTH_LOGIN', 'STAFF_LINK_ACCESS']), refused: total(REFUSED_ACTIONS), alerts: total(['SECURITY_ALERT']) })
+    .from(auditLogs)
+    .where(gte(auditLogs.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)));
+  return summary;
+}
+
 export interface AuditLogFilters {
   page?: number;
   limit?: number;
   action?: string;
+  category?: 'access' | 'alerts';
   /** Matches the actor's name/e-mail, the event title or the description */
   search?: string;
   from?: Date;
@@ -160,6 +193,8 @@ export async function listAuditLogs(filters: AuditLogFilters = {}): Promise<{
 
   const conditions: SQL[] = [];
   if (filters.action) conditions.push(eq(auditLogs.action, filters.action));
+  if (filters.category === 'alerts') conditions.push(eq(auditLogs.action, 'SECURITY_ALERT'));
+  if (filters.category === 'access') conditions.push(inArray(auditLogs.action, ACCESS_ACTIONS));
   if (filters.from) conditions.push(gte(auditLogs.createdAt, filters.from));
   if (filters.to) conditions.push(lte(auditLogs.createdAt, filters.to));
   const search = filters.search?.trim();

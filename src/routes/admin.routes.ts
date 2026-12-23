@@ -1,7 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateToken } from '../middleware/auth.js';
-import { requirePlatformAdmin } from '../middleware/rbac.js';
-import { auditContext, listAuditLogs, recordAudit } from '../services/audit.service.js';
+import { isSuperAdminEmail, requirePlatformAdmin } from '../middleware/rbac.js';
+import { auditContext, getAccessSummary, listAuditLogs, recordAudit } from '../services/audit.service.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { userAdminService } from '../services/userAdmin.service.js';
 import { planService } from '../services/plan.service.js';
 
@@ -10,7 +11,16 @@ import { planService } from '../services/plan.service.js';
  * Every route requires a logged-in super admin (or platform admin).
  */
 const router = Router();
-router.use(authenticateToken, requirePlatformAdmin);
+router.use(authenticateToken, async (req: Request, _res: Response, next: NextFunction) => {
+  if (!isSuperAdminEmail(req.user?.email)) {
+    await recordAccess(req, {
+      action: 'ACCESS_DENIED',
+      entityType: 'admin',
+      description: `Acesso recusado à área de super admin: ${req.method} ${req.baseUrl}${req.path}`.slice(0, 300),
+    });
+  }
+  next();
+}, requirePlatformAdmin);
 
 const ROLE_LABELS: Record<string, string> = {
   user: 'Usuário',
@@ -36,7 +46,7 @@ const toText = (value: unknown, max = 100): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
 
 /**
- * GET /api/admin/audit-logs?page&limit&action&search&from&to
+ * GET /api/admin/audit-logs?page&limit&action&category&search&from&to   (category: access | alerts)
  */
 router.get('/audit-logs', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -44,11 +54,24 @@ router.get('/audit-logs', async (req: Request, res: Response, next: NextFunction
       page: toInt(req.query.page),
       limit: toInt(req.query.limit),
       action: toText(req.query.action),
+      category: req.query.category === 'access' || req.query.category === 'alerts' ? req.query.category : undefined,
       search: toText(req.query.search),
       from: toDate(req.query.from),
       to: toDate(req.query.to),
     });
     res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/admin/access-summary
+ * Totals of the last 24 hours: logins, refused attempts and security alerts.
+ */
+router.get('/access-summary', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.status(200).json({ success: true, data: await getAccessSummary() });
   } catch (error) {
     next(error);
   }

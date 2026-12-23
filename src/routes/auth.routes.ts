@@ -13,7 +13,7 @@ import {
   AuthServiceError,
 } from '../services/auth.service.js';
 import { billingService } from '../services/billing.service.js';
-import { auditContext, recordAudit } from '../services/audit.service.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { optionalAuth, authenticateToken, needsTwoFactorSetup, STAFF_COOKIE } from '../middleware/auth.js';
 import { serializeUserWithPlan, setAuthCookie } from '../utils/authSession.js';
 import { twoFactorService } from '../services/twoFactor.service.js';
@@ -65,9 +65,8 @@ router.post('/register', registerLimiters, async (req: Request, res: Response, n
     if (typeof planSlug === 'string' && planSlug) await billingService.assertPlanDoesNotRequirePayment(planSlug);
     const user = await registerWithPassword({ name, email, password, accountType, companyName, planSlug });
     setAuthCookie(res, generateJWT(user));
-    await recordAudit({
+    await recordAccess(req, {
       actor: { id: user.id, email: user.email, name: user.name },
-      ipAddress: auditContext(req).ipAddress,
       action: 'USER_REGISTER',
       entityType: 'user',
       entityId: user.id,
@@ -89,9 +88,8 @@ router.post('/login', loginLimiters, async (req: Request, res: Response, next: N
       return;
     }
     setAuthCookie(res, generateJWT(user));
-    await recordAudit({
+    await recordAccess(req, {
       actor: { id: user.id, email: user.email, name: user.name },
-      ipAddress: auditContext(req).ipAddress,
       action: 'AUTH_LOGIN',
       entityType: 'user',
       entityId: user.id,
@@ -101,9 +99,8 @@ router.post('/login', loginLimiters, async (req: Request, res: Response, next: N
   } catch (error) {
     if (error instanceof AuthServiceError && (error.statusCode === 401 || error.statusCode === 403)) {
       const attempted = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 255) : null;
-      await recordAudit({
+      await recordAccess(req, {
         actor: attempted ? { id: 0, email: attempted } : null,
-        ipAddress: auditContext(req).ipAddress,
         action: error.statusCode === 403 ? 'AUTH_LOGIN_BLOCKED' : 'AUTH_LOGIN_FAILED',
         entityType: 'user',
         description: error.statusCode === 403 ? 'Login recusado: conta desativada' : 'Tentativa de login com senha incorreta',
@@ -165,8 +162,7 @@ router.patch('/profile', authenticateToken, async (req: Request, res: Response, 
 router.put('/profile/password', authenticateToken, changePasswordLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await changePassword(req.user!.id, req.body?.currentPassword, req.body?.newPassword);
-    await recordAudit({
-      ...auditContext(req),
+    await recordAccess(req, {
       action: 'PASSWORD_CHANGE',
       entityType: 'user',
       entityId: user.id,
@@ -230,7 +226,11 @@ router.get('/avatar/:userId', async (req: Request, res: Response, next: NextFunc
  * POST /api/auth/logout
  * Logs out the user and clears authentication cookies.
  */
-router.post('/logout', (req: Request, res: Response) => {
+router.post('/logout', optionalAuth, async (req: Request, res: Response) => {
+  if (req.user && !req.user.scope) {
+    await recordAccess(req, { action: 'AUTH_LOGOUT', entityType: 'user', entityId: req.user.id, description: 'Saiu da conta' });
+  }
+
   // Clears both the regular login and a DJ/reader exclusive-link session
   for (const cookieName of ['fotoqr_token', STAFF_COOKIE]) {
     res.clearCookie(cookieName, {
@@ -261,6 +261,13 @@ router.post('/logout', (req: Request, res: Response) => {
  * Requests a password reset link by e-mail.
  */
 router.post('/forgot-password', forgotPasswordLimiters, (req: Request, res: Response) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 255) : null;
+  void recordAccess(req, {
+    actor: email ? { id: 0, email } : null,
+    action: 'PASSWORD_RESET_REQUEST',
+    entityType: 'user',
+    description: 'Pedido de link para redefinir a senha',
+  });
   // Answered before the e-mail is sent: neither the content nor the response time may reveal which
   // e-mails have an account. A sending failure is only logged, for the admin.
   requestPasswordReset(req.body?.email).catch((err) => {
@@ -281,9 +288,8 @@ router.post('/reset-password', resetPasswordLimiters, async (req: Request, res: 
       return;
     }
     await resetPasswordWithToken(email, token, newPassword);
-    await recordAudit({
+    await recordAccess(req, {
       actor: { id: 0, email: String(email).trim().toLowerCase().slice(0, 255) },
-      ipAddress: auditContext(req).ipAddress,
       action: 'PASSWORD_RESET',
       entityType: 'user',
       description: 'Senha redefinida pelo link enviado por e-mail',

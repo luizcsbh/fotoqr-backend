@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateToken } from '../middleware/auth.js';
 import { twoFactorLimiter, twoFactorLoginLimiter } from '../middleware/rateLimiter.js';
-import { auditContext, recordAudit } from '../services/audit.service.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { generateJWT } from '../services/auth.service.js';
 import { twoFactorService } from '../services/twoFactor.service.js';
 import { HttpError } from '../utils/httpError.js';
@@ -16,7 +16,7 @@ const handle = (fn: (req: Request, res: Response) => Promise<void>) => (req: Req
 };
 
 const audit = (req: Request, action: string, description: string) =>
-  recordAudit({ ...auditContext(req), action, entityType: 'user', entityId: req.user!.id, description });
+  recordAccess(req, { action, entityType: 'user', entityId: req.user!.id, description });
 
 /** POST /api/auth/2fa/login — second step of the login. Body: { challengeToken, code } */
 router.post(
@@ -27,9 +27,8 @@ router.post(
     try {
       const { user, method } = await twoFactorService.completeLogin(challengeToken, code);
       setAuthCookie(res, generateJWT(user, { mfa: true }));
-      await recordAudit({
+      await recordAccess(req, {
         actor: { id: user.id, email: user.email, name: user.name },
-        ipAddress: auditContext(req).ipAddress,
         action: 'AUTH_LOGIN',
         entityType: 'user',
         entityId: user.id,
@@ -39,9 +38,8 @@ router.post(
     } catch (error) {
       const challenge = twoFactorService.readChallenge(challengeToken);
       if (challenge && error instanceof HttpError && error.statusCode === 400) {
-        await recordAudit({
+        await recordAccess(req, {
           actor: { id: challenge.id },
-          ipAddress: auditContext(req).ipAddress,
           action: 'AUTH_2FA_FAILED',
           entityType: 'user',
           entityId: challenge.id,

@@ -7,6 +7,7 @@ import {
   requireEventFeature,
   canAdminEvent,
 } from '../middleware/rbac.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { guestService } from '../services/guest.service.js';
 import { invitationService } from '../services/invitation.service.js';
 import { deliveryService } from '../services/delivery.service.js';
@@ -1006,6 +1007,13 @@ router.get('/events/:id/reports', authenticateToken, requireEventAdmin, requireE
       type as (typeof REPORT_TYPES)[number],
       format as (typeof REPORT_FORMATS)[number]
     );
+
+    await recordAccess(req, {
+      action: 'DATA_EXPORT',
+      entityType: 'report',
+      eventId,
+      description: `Relatório baixado: ${type} (${format})`,
+    });
 
     if (format === 'csv') {
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

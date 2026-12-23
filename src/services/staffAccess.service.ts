@@ -184,6 +184,7 @@ export const staffAccessService = {
     return {
       scope,
       eventTitle: row.eventTitle,
+      person: { id: row.userId, email: row.email, name: row.name },
       sessionToken: jwt.sign(payload, env.JWT_SECRET, { expiresIn: STAFF_SESSION_TTL }),
     };
   },

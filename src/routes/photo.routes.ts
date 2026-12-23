@@ -4,6 +4,7 @@ import path from 'path';
 import { eq, and, sql } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { events, photos } from '../models/schema.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { photoService, UploadResult } from '../services/photo.service.js';
 import { galleryService } from '../services/gallery.service.js';
 import { eventService } from '../services/event.service.js';
@@ -354,6 +355,17 @@ const handleZipDownload = async (req: Request, res: Response, next: NextFunction
     const filename = `fotoqr_${sanitizedTitle}${suffix}.zip`;
 
     const archive = await galleryService.generateZipDownload(event.id, photoIds);
+
+    // Guests download without an account; the trail is for who can reach private events
+    if (req.user) {
+      await recordAccess(req, {
+        action: 'DATA_EXPORT',
+        entityType: 'photos',
+        eventId: event.id,
+        eventTitle: event.title,
+        description: photoIds?.length ? `${photoIds.length} foto(s) baixada(s) em ZIP` : 'Todas as fotos baixadas em ZIP',
+      });
+    }
 
     // Headers are only set once the archive exists, so earlier failures still reach the JSON error handler
     res.setHeader('Content-Type', 'application/zip');

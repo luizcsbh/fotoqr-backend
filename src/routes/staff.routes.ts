@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateToken, STAFF_COOKIE } from '../middleware/auth.js';
 import { requireEventAdmin, requireEventFeature } from '../middleware/rbac.js';
 import { staffAccessService, StaffKind } from '../services/staffAccess.service.js';
+import { recordAccess } from '../services/accessLog.service.js';
 import { env } from '../config/env.js';
 
 const router = Router();
@@ -25,6 +26,7 @@ router.post('/staff-access', async (req: Request, res: Response, next: NextFunct
   try {
     const access = await staffAccessService.resolveToken(req.body?.token);
     if (!access) {
+      await recordAccess(req, { action: 'STAFF_LINK_FAILED', entityType: 'staff_link', description: 'Link de DJ ou leitor inválido ou revogado' });
       res.status(404).json({
         success: false,
         error: 'Este link de acesso é inválido ou foi revogado. Peça um novo link ao organizador do evento.',
@@ -38,6 +40,15 @@ router.post('/staff-access', async (req: Request, res: Response, next: NextFunct
       sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
       maxAge: 7 * 24 * 60 * 60 * 1000,
       path: '/',
+    });
+
+    await recordAccess(req, {
+      actor: access.person,
+      action: 'STAFF_LINK_ACCESS',
+      entityType: 'staff_link',
+      eventId: access.scope.eventId,
+      eventTitle: access.eventTitle,
+      description: access.scope.kind === 'dj' ? 'DJ entrou pelo link exclusivo' : 'Leitor da portaria entrou pelo link exclusivo',
     });
 
     res.status(200).json({
