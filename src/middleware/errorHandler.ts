@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { logger } from '../utils/logger.js';
 import { env } from '../config/env.js';
+import { isDatabaseError, isInvalidValueError } from '../utils/dbErrors.js';
 
 export interface AppError extends Error {
   statusCode?: number;
@@ -33,6 +34,8 @@ export function errorHandler(
         success: false,
         error: req.path.endsWith('/profile/avatar')
           ? 'A imagem do avatar deve ter no máximo 5MB.'
+          : req.path.endsWith('/guests/import')
+          ? 'A planilha deve ter no máximo 15MB.'
           : `O arquivo excede o limite máximo permitido de ${env.MAX_FILE_SIZE_MB}MB.`,
       });
       return;
@@ -55,6 +58,18 @@ export function errorHandler(
     res.status(400).json({
       success: false,
       error: `Erro no upload de arquivo: ${err.message}`,
+    });
+    return;
+  }
+
+  // Query errors carry the SQL text and its parameters (which the client may control): never show them
+  if (isDatabaseError(err)) {
+    const isInvalidValue = isInvalidValueError(err);
+    res.status(isInvalidValue ? 400 : 500).json({
+      success: false,
+      error: isInvalidValue
+        ? 'Algum dos dados enviados é inválido. Confira e tente novamente.'
+        : 'Ocorreu um erro interno no servidor. Por favor, tente novamente mais tarde.',
     });
     return;
   }

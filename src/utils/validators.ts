@@ -128,7 +128,7 @@ export function validateEventInput(data: any): ValidationResult {
     }
   }
 
-  const rawStart = data.startDate || data.start_date;
+  const rawStart = data.startDate || data.start_date || data.startAt || data.start_at;
   let parsedStart: Date | null = null;
   if (rawStart !== undefined && rawStart !== null && rawStart !== '') {
     parsedStart = new Date(rawStart);

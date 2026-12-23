@@ -43,7 +43,7 @@ describe('Staff exclusive-link sessions', () => {
 
   it('a DJ session is not blocked on its own console routes', async () => {
     const res = await request(app)
-      .patch('/api/events/abc/music/1/status')
+      .patch('/api/events/00000000-0000-4000-8000-000000000000/music/1/status')
       .set('Cookie', `${STAFF_COOKIE}=${staffToken('dj')}`)
       .send({ status: 'played' });
     expect(res.status).not.toBe(403);

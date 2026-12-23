@@ -31,7 +31,7 @@ const emptyAuditPage = { items: [], total: 0, page: 1, limit: 30, totalPages: 1,
 
 describe('Super admin console', () => {
   const app = createApp();
-  const superToken = generateJWT(SUPER_ADMIN as never);
+  const superToken = generateJWT(SUPER_ADMIN as never, { mfa: true });
   const userToken = generateJWT(REGULAR_USER as never);
   const asSuper = (req: request.Test) => req.set('Authorization', `Bearer ${superToken}`);
   const asUser = (req: request.Test) => req.set('Authorization', `Bearer ${userToken}`);

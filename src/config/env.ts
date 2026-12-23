@@ -12,6 +12,10 @@ export interface EnvConfig {
   DATABASE_URL: string;
   SESSION_SECRET: string;
   JWT_SECRET: string;
+  // 32 random bytes in base64: turns on the encryption of sensitive columns (utils/encryption.ts)
+  DATA_ENCRYPTION_KEY: string | undefined;
+  // Same value as the token Netlify signs proxied requests with (middleware/clientIp.ts)
+  NETLIFY_SIGNATURE_SECRET: string | undefined;
   MAX_FILE_SIZE_MB: number;
   MAX_FILES_PER_UPLOAD: number;
   MAX_UPLOADS_PER_MINUTE: number;
@@ -56,6 +60,8 @@ export const env: EnvConfig = {
   DATABASE_URL: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/fotoqr',
   SESSION_SECRET: process.env.SESSION_SECRET || 'dev-session-secret-at-least-32-chars-long-123456',
   JWT_SECRET: process.env.JWT_SECRET || process.env.SESSION_SECRET || 'dev-jwt-secret-at-least-32-chars-long-123456',
+  DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY?.trim() || undefined,
+  NETLIFY_SIGNATURE_SECRET: process.env.NETLIFY_SIGNATURE_SECRET?.trim() || undefined,
   MAX_FILE_SIZE_MB: parseNumber(process.env.MAX_FILE_SIZE_MB, 10),
   MAX_FILES_PER_UPLOAD: parseNumber(process.env.MAX_FILES_PER_UPLOAD, 20),
   MAX_UPLOADS_PER_MINUTE: parseNumber(process.env.MAX_UPLOADS_PER_MINUTE, 60),
@@ -75,6 +81,10 @@ export const env: EnvConfig = {
   SUPER_ADMIN_EMAIL: process.env.SUPER_ADMIN_EMAIL || undefined,
   SUPER_ADMIN_PASSWORD: process.env.SUPER_ADMIN_PASSWORD || undefined,
 };
+
+if (env.DATA_ENCRYPTION_KEY && Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64').length !== 32) {
+  throw new Error('DATA_ENCRYPTION_KEY inválida: gere 32 bytes aleatórios em base64 (veja o .env.example).');
+}
 
 // In production a missing secret must stop the server: the fallbacks above are public (they are in
 // the source code), so anyone could forge a login token — including a platform_admin one.

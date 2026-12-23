@@ -141,6 +141,17 @@ describe('billing routes', () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it('does not give a paid plan at sign-up while there is no gateway', async () => {
+    vi.mocked(paymentGateway.get).mockReturnValue(null);
+    for (const planSlug of ['personal_plus', 'company_pro', 'company_agency']) {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({ name: 'Ana', email: 'nao-criar@fotoqr.local', password: 'Cavalo-Bateria-7', planSlug });
+      expect(res.status, planSlug).toBe(402);
+      expect(res.body.code).toBe('PAYMENT_REQUIRED');
+    }
+  });
+
   it('validates the checkout before creating a charge', async () => {
     const context = { organization: { id: 77, memberRole: 'owner' } };
     const getContext = vi.spyOn(planService, 'getAccountContextForUser').mockResolvedValue(context as never);

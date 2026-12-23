@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from 'drizzle-orm';
 import { env } from '../config/env.js';
 
 const SENSITIVE_KEYS = [
@@ -13,6 +14,10 @@ const SENSITIVE_KEYS = [
   'encryptionkey',
   'credentials',
 ];
+
+/** Error answered by Postgres itself (SQLSTATE code), as opposed to a connection failure. */
+const isPostgresError = (error: unknown): error is Error & Record<string, any> =>
+  error instanceof Error && 'severity' in error && /^[0-9A-Z]{5}$/.test(String((error as { code?: unknown }).code));
 
 /**
  * Sanitizes any data structure to remove sensitive keys, tokens, or credentials before logging.
@@ -32,6 +37,21 @@ export function sanitizeLog(data: any): any {
 
   if (typeof data !== 'object') {
     return data;
+  }
+
+  // Drizzle puts the query parameters (personal data, password hashes) in the message and in the
+  // stack; the driver may quote the rejected value. Keep only what identifies the failure.
+  if (data instanceof DrizzleQueryError || isPostgresError(data)) {
+    const cause = (data instanceof DrizzleQueryError ? data.cause : data) as Record<string, any> | undefined;
+    return {
+      name: data instanceof DrizzleQueryError ? 'DrizzleQueryError' : 'DatabaseError',
+      ...(data instanceof DrizzleQueryError && { query: data.query }),
+      code: cause?.code,
+      ...(isPostgresError(cause)
+        ? { table: cause.table, column: cause.column, constraint: cause.constraint }
+        : { message: cause?.message }),
+      stack: env.NODE_ENV === 'production' ? undefined : data.stack?.split('\n').filter((l) => /^\s+at /.test(l)).join('\n'),
+    };
   }
 
   if (data instanceof Error) {

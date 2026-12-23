@@ -76,6 +76,8 @@ export interface NewUserData {
   planSlug?: string;
 }
 
+const SUBSCRIPTION_STATUSES = ['active', 'past_due', 'canceled', 'trialing', 'manual_grant'];
+
 /** Lower-cased e-mails listed in SUPER_ADMIN_EMAIL */
 const superAdminEmails = (): string[] =>
   (env.SUPER_ADMIN_EMAIL || '')
@@ -303,7 +305,7 @@ export const userAdminService = {
     const name = validateName(data?.name);
     const email = typeof data?.email === 'string' ? normalizeEmail(data.email) : '';
     validateEmail(email);
-    validateNewPasswordStrength(data?.password);
+    validateNewPasswordStrength(data?.password, [name, email]);
     const role = validateRole(data?.role ?? 'user');
     if (isSuperAdminEmail(email)) {
       throw new UserAdminError('Este e-mail é de um super admin definido na configuração do servidor.', 400);
@@ -368,7 +370,7 @@ export const userAdminService = {
     }
 
     if (changes.password !== undefined && changes.password !== '') {
-      validateNewPasswordStrength(changes.password);
+      validateNewPasswordStrength(changes.password, [updates.name ?? target.name, updates.email ?? target.email]);
       updates.passwordHash = await bcrypt.hash(changes.password, 12);
       // The value itself is never recorded
       changed.password = { from: null, to: null };
@@ -459,6 +461,12 @@ export const userAdminService = {
     assertNotSelf(actorId, userId);
     const target = await findUser(userId);
     assertNotProtected(target);
+    if (options.status && !SUBSCRIPTION_STATUSES.includes(options.status)) {
+      throw new UserAdminError('Status da assinatura inválido.', 400);
+    }
+    if (options.accountType && !['personal', 'company'].includes(options.accountType)) {
+      throw new UserAdminError('Tipo de conta inválido.', 400);
+    }
     const { organizationId } = await planService.ensureUserOrganization(userId);
     await planService.updateOrganizationPlan(organizationId, options);
     return this.getUser(userId);

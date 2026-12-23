@@ -20,6 +20,7 @@ import { planService } from './plan.service.js';
 import { deliveryService } from './delivery.service.js';
 import { invitationService } from './invitation.service.js';
 import { logAuditEvent } from './audit.service.js';
+import { storedCandidates } from '../utils/encryption.js';
 
 const DEFAULT_CRITERIA = [
   'Recepção',
@@ -50,7 +51,7 @@ export class SatisfactionSurveyService {
       clean.toUpperCase(),
       this.hashToken(clean),
       this.hashToken(clean.toLowerCase()),
-    ]));
+    ])).flatMap((value) => storedCandidates(value, 'event_survey_links.token_hash'));
   }
 
   private isEligibleContext(context: Awaited<ReturnType<typeof planService.getEventContext>>): boolean {
@@ -363,7 +364,7 @@ export class SatisfactionSurveyService {
       .innerJoin(events, eq(events.id, eventSurveyLinks.eventId))
       .where(
         and(
-          inArray(eventSurveyLinks.tokenHash, candidateHashes),
+          sql`${eventSurveyLinks.tokenHash} IN ${candidateHashes}`,
           sql`${eventSurveyLinks.sentAt} IS NOT NULL`,
           sql`(${eventSurveyLinks.eligibilityOverride} = true OR EXISTS (
               SELECT 1 FROM event_checkins ec
@@ -399,7 +400,7 @@ export class SatisfactionSurveyService {
       .from(eventSurveyLinks)
       .where(
         and(
-          inArray(eventSurveyLinks.tokenHash, candidateHashes),
+          sql`${eventSurveyLinks.tokenHash} IN ${candidateHashes}`,
           sql`${eventSurveyLinks.sentAt} IS NOT NULL`,
           sql`(${eventSurveyLinks.eligibilityOverride} = true OR EXISTS (
               SELECT 1 FROM event_checkins ec

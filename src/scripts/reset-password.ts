@@ -3,6 +3,7 @@ import { stdin, stdout } from 'node:process';
 import bcrypt from 'bcryptjs';
 import { pool } from '../config/database.js';
 import { env } from '../config/env.js';
+import { isObviousPassword } from '../utils/commonPasswords.js';
 
 function ask(question: string): Promise<string> {
   return new Promise((resolve) => {
@@ -75,6 +76,9 @@ async function main(): Promise<void> {
   const password = await askSecret('Nova senha (mínimo 8 caracteres; entrada oculta): ');
   if (password.length < 8 || Buffer.byteLength(password, 'utf8') > 72) {
     throw new Error('A senha deve ter pelo menos 8 caracteres e no máximo 72 bytes.');
+  }
+  if (isObviousPassword(password, [email])) {
+    throw new Error('Esta senha é fácil de adivinhar. Escolha outra.');
   }
   const passwordConfirmation = await askSecret('Confirme a nova senha: ');
   if (password !== passwordConfirmation) {

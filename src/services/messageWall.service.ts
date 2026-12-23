@@ -2,6 +2,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../config/database.js';
 import { eventMessages, events } from '../models/schema.js';
 import { logger } from '../utils/logger.js';
+import { planService, PlanServiceError } from './plan.service.js';
 
 export const MESSAGE_MAX_LENGTH = 500;
 export const NAME_MAX_LENGTH = 80;
@@ -132,9 +133,21 @@ export const messageWallService = {
       .limit(1);
     if (!event) throw new MessageWallError('Evento não encontrado ou acesso não autorizado.', 404);
 
+    const nextEnabled = enabled ?? !event.enableMessageWall;
+    if (nextEnabled && !event.enableMessageWall) {
+      const ctx = await planService.getEventContext(event.id);
+      if (ctx && !ctx.plan.features.messageWall) {
+        throw new PlanServiceError(
+          'O mural de recados não está disponível no plano atual. Faça upgrade para ativá-lo.',
+          403,
+          'FEATURE_NOT_IN_PLAN'
+        );
+      }
+    }
+
     const [updated] = await db
       .update(events)
-      .set({ enableMessageWall: enabled ?? !event.enableMessageWall, updatedAt: new Date() })
+      .set({ enableMessageWall: nextEnabled, updatedAt: new Date() })
       .where(eq(events.id, eventId))
       .returning();
     logger.info(`Mural de recados do evento ${eventId} alterado para enableMessageWall=${updated.enableMessageWall}`);

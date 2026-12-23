@@ -7,6 +7,7 @@ import { eventDjs, eventReaders, events, users } from '../models/schema.js';
 import { deliveryService } from './delivery.service.js';
 import { AuthUser, StaffScope } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
+import { staffSessionKey } from '../utils/staffSession.js';
 
 /**
  * Exclusive access links for event staff: DJs (playlist console) and readers (portaria / QR check-in).
@@ -165,7 +166,13 @@ export const staffAccessService = {
     const given = Buffer.from(match[3]);
     if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return null;
 
-    const scope: StaffScope = { kind, eventId: row.eventId, eventUuid: row.eventUuid };
+    const scope: StaffScope = {
+      kind,
+      eventId: row.eventId,
+      eventUuid: row.eventUuid,
+      rowId,
+      key: staffSessionKey(row.nonce),
+    };
     const payload: AuthUser = {
       id: row.userId,
       email: row.email,

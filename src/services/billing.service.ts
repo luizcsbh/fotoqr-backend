@@ -95,13 +95,17 @@ export const billingService = {
     return { methods: gateway?.methods ?? [], testCards: gateway?.testCards ?? [] };
   },
 
-  /** While there is a gateway, a paid plan can only be activated by a confirmed payment. */
+  /** A customer only gets a paid plan through a confirmed payment. With no gateway, an administrator grants it. */
   async assertPlanDoesNotRequirePayment(planSlug: string): Promise<void> {
-    if (!paymentGateway.get()) return;
     const plan = await planService.getPlanBySlug(planSlug);
-    if (plan.priceCents > 0) {
-      throw new PlanServiceError('Este plano exige pagamento para ser ativado.', 402, 'PAYMENT_REQUIRED');
-    }
+    if (plan.priceCents <= 0) return;
+    throw new PlanServiceError(
+      paymentGateway.get()
+        ? 'Este plano exige pagamento para ser ativado.'
+        : 'A contratação deste plano pelo site ainda não está disponível.',
+      402,
+      'PAYMENT_REQUIRED'
+    );
   },
 
   async checkout(userId: number, input: CheckoutInput): Promise<PlanPayment> {

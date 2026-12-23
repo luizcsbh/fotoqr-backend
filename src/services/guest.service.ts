@@ -3,6 +3,8 @@ import { eventGuests, eventInvitations, EventGuest } from '../models/schema.js';
 import { eq, and, or, ilike, desc, sql, ne, inArray } from 'drizzle-orm';
 import { logAuditEvent } from './audit.service.js';
 import * as xlsx from 'xlsx';
+import { readSpreadsheetRows } from '../utils/spreadsheet.js';
+import { HttpError } from '../utils/httpError.js';
 
 export interface CreateGuestDTO {
   name: string;
@@ -118,7 +120,7 @@ export class GuestService {
     // Check duplicate
     const duplicate = await this.findDuplicate(eventId, normEmail, normPhone);
     if (duplicate) {
-      throw new Error(`Convidado já cadastrado neste evento com estes dados (${duplicate.name}).`);
+      throw new HttpError(`Convidado já cadastrado neste evento com estes dados (${duplicate.name}).`, 409);
     }
 
     const [guest] = await db
@@ -254,7 +256,7 @@ export class GuestService {
     }
 
     if (data.name !== undefined && (!data.name || data.name.trim().length < 2)) {
-      throw new Error('O nome do convidado deve ter pelo menos 2 caracteres.');
+      throw new HttpError('O nome do convidado deve ter pelo menos 2 caracteres.', 400);
     }
 
     if (data.email) {
@@ -270,7 +272,7 @@ export class GuestService {
     if (normEmail || normPhone) {
       const duplicate = await this.findDuplicate(existing.eventId, normEmail, normPhone, guestId);
       if (duplicate) {
-        throw new Error(`Outro convidado já está cadastrado com estes dados (${duplicate.name}).`);
+        throw new HttpError(`Outro convidado já está cadastrado com estes dados (${duplicate.name}).`, 409);
       }
     }
 
@@ -288,7 +290,9 @@ export class GuestService {
       .where(eq(eventGuests.id, guestId))
       .returning();
 
-    await logAuditEvent(existing.eventId, userId, 'GUEST_UPDATE', 'event_guests', guestId, { changes: data }, ipAddress);
+    // The audit trail records that the notes changed, not what they say
+    const changes = data.notes !== undefined ? { ...data, notes: '[alterado]' } : data;
+    await logAuditEvent(existing.eventId, userId, 'GUEST_UPDATE', 'event_guests', guestId, { changes }, ipAddress);
 
     return updated;
   }
@@ -384,16 +388,9 @@ export class GuestService {
     filename: string,
     ipAddress?: string
   ): Promise<ImportResult> {
-    const workbook = xlsx.read(fileBuffer, { type: 'buffer' });
-    const sheetName = workbook.SheetNames[0];
-    if (!sheetName) {
-      throw new Error('A planilha enviada está vazia ou ilegível.');
-    }
+    const rawRows = readSpreadsheetRows(fileBuffer, filename);
 
-    const sheet = workbook.Sheets[sheetName];
-    const rawRows = xlsx.utils.sheet_to_json<Record<string, any>>(sheet);
-
-    if (!rawRows || rawRows.length === 0) {
+    if (rawRows.length === 0) {
       return { total: 0, imported: 0, duplicates: 0, errors: [] };
     }
 

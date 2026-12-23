@@ -3,6 +3,7 @@ import { db } from '../config/database.js';
 import { events, eventUsers, eventReaders, organizationMembers, PlanFeatures } from '../models/schema.js';
 import { eq, and } from 'drizzle-orm';
 import { env } from '../config/env.js';
+import { MAX_DB_ID } from '../utils/dbErrors.js';
 import { planService } from '../services/plan.service.js';
 
 export interface EventAccessContext {
@@ -30,6 +31,7 @@ export const rbacService = {
 
     if (/^\d+$/.test(idOrUuid)) {
       const numericId = parseInt(idOrUuid, 10);
+      if (numericId > MAX_DB_ID) return null;
       const [event] = await db
         .select({ id: events.id })
         .from(events)

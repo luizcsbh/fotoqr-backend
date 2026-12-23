@@ -12,6 +12,8 @@ import { eq, and, sql } from 'drizzle-orm';
 import { logAuditEvent } from './audit.service.js';
 import { getCheckinDeadline, CHECKIN_GRACE_HOURS } from '../utils/eventWindow.js';
 import { staffAccessService } from './staffAccess.service.js';
+import { invitationService } from './invitation.service.js';
+import { storedCandidates } from '../utils/encryption.js';
 
 export type ValidationStatus =
   | 'VALIDO'
@@ -82,16 +84,19 @@ export class CheckinService {
     }
 
     // Keep accepting existing long invitation links while allowing the short manual entry code.
-    const rawCandidate = cleanToken.toLowerCase();
-    const hashedCandidate = this.hashToken(cleanToken);
+    const tokenCandidates = invitationService.tokenHashCandidates(cleanToken);
+    const codeCandidates = storedCandidates(cleanToken.toUpperCase(), 'event_invitations.entry_code');
+    if (tokenCandidates.length === 0 || codeCandidates.length === 0) {
+      return { status: 'INVALIDO', allowed: false, color: 'vermelho', message: 'QR Code não reconhecido.' };
+    }
 
     // Run within atomic transaction with row locking
     return await db.transaction(async (tx) => {
       // 1. Lock the invitation row for update
       const lockedRows = await tx.execute(
         sql`SELECT * FROM event_invitations
-            WHERE token_hash IN (${rawCandidate}, ${hashedCandidate})
-               OR entry_code = ${cleanToken.toUpperCase()}
+            WHERE token_hash IN ${tokenCandidates}
+               OR entry_code IN ${codeCandidates}
             LIMIT 1 FOR UPDATE`
       );
 
@@ -245,45 +250,38 @@ export class CheckinService {
   }
 
   /**
-   * Adds an authorized QR reader user to an event.
+   * Adds an authorized QR reader user to an event. Only by e-mail: user ids are sequential, and
+   * accepting them would reveal the name and e-mail of any account.
    */
-  async addReader(eventId: number, userEmailOrId: string | number, adminUserId: number, ipAddress?: string) {
+  async addReader(eventId: number, userEmail: string, adminUserId: number, ipAddress?: string) {
     let targetUserId: number;
 
-    if (typeof userEmailOrId === 'number' || /^\d+$/.test(String(userEmailOrId))) {
-      targetUserId = Number(userEmailOrId);
-      const [u] = await db.select({ id: users.id }).from(users).where(eq(users.id, targetUserId)).limit(1);
-      if (!u) {
-        throw new Error('Usuário leitor não encontrado na plataforma.');
-      }
+    const cleanEmail = String(userEmail).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 255) {
+      throw Object.assign(new Error('Informe um e-mail válido para o leitor.'), { statusCode: 400 });
+    }
+
+    const [u] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(sql`lower(${users.email}) = ${cleanEmail}`)
+      .limit(1);
+
+    if (u) {
+      targetUserId = u.id;
     } else {
-      const cleanEmail = String(userEmailOrId).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 255) {
-        throw Object.assign(new Error('Informe um e-mail válido para o leitor.'), { statusCode: 400 });
-      }
-
-      const [u] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(sql`lower(${users.email}) = ${cleanEmail}`)
-        .limit(1);
-
-      if (u) {
-        targetUserId = u.id;
-      } else {
-        // Like DJs: create the reader's account so any e-mail can be authorized; they get in
-        // through their exclusive link, without a password
-        const namePart = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
-        const [created] = await db
-          .insert(users)
-          .values({
-            email: cleanEmail,
-            name: `Leitor ${namePart.charAt(0).toUpperCase()}${namePart.slice(1)}`.slice(0, 255),
-            role: 'reader',
-          })
-          .returning({ id: users.id });
-        targetUserId = created.id;
-      }
+      // Like DJs: create the reader's account so any e-mail can be authorized; they get in
+      // through their exclusive link, without a password
+      const namePart = cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
+      const [created] = await db
+        .insert(users)
+        .values({
+          email: cleanEmail,
+          name: `Leitor ${namePart.charAt(0).toUpperCase()}${namePart.slice(1)}`.slice(0, 255),
+          role: 'reader',
+        })
+        .returning({ id: users.id });
+      targetUserId = created.id;
     }
 
     const [existing] = await db

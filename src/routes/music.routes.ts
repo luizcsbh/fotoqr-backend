@@ -44,7 +44,7 @@ router.get('/events/:uuid/music', async (req: Request, res: Response, next: Next
   try {
     const uuid = req.params.uuid as string;
 
-    const event = await eventService.getEventByIdOrUuid(uuid);
+    const event = await eventService.getEventByUuid(uuid);
     if (!event) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
@@ -92,7 +92,7 @@ router.post('/events/:uuid/music', async (req: Request, res: Response, next: Nex
       return;
     }
 
-    const event = await eventService.getEventByIdOrUuid(uuid);
+    const event = await eventService.getEventByUuid(uuid);
     if (!event) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
@@ -403,7 +403,7 @@ router.delete('/events/:uuid/music/:songId', authenticateToken, async (req: Requ
       return;
     }
 
-    const event = await eventService.getEventByIdOrUuid(uuid);
+    const event = await eventService.getEventByIdOrUuid(uuid, userId, req.user?.role, req.user?.email);
     if (!event) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;
@@ -454,7 +454,7 @@ router.patch('/events/:uuid/music/:songId/status', authenticateToken, async (req
       return;
     }
 
-    const event = await eventService.getEventByIdOrUuid(uuid);
+    const event = await eventService.getEventByIdOrUuid(uuid, userId, req.user?.role, req.user?.email);
     if (!event) {
       res.status(404).json({ success: false, error: 'Evento não encontrado.' });
       return;

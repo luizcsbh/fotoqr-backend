@@ -14,16 +14,27 @@ import { marketingService } from '../services/marketing.service.js';
 import { checkinService } from '../services/checkin.service.js';
 import { staffAccessService } from '../services/staffAccess.service.js';
 import { reportService } from '../services/report.service.js';
+import { eventService } from '../services/event.service.js';
+import { encryptSearchable } from '../utils/encryption.js';
 import { getEventAuditLogs } from '../services/audit.service.js';
 import { sanitizeMapsUrl } from '../utils/maps.js';
 import { db } from '../config/database.js';
+import { assertSpreadsheetFilename } from '../utils/spreadsheet.js';
 import { events, eventInvitations, eventGuests, eventCheckins, users } from '../models/schema.js';
 import { eq, desc, and, or, ilike, sql } from 'drizzle-orm';
 
 const router = Router();
 const uploadDoc = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 }, // 15MB
+  fileFilter: (_req, file, callback) => {
+    try {
+      assertSpreadsheetFilename(file.originalname);
+      callback(null, true);
+    } catch (error) {
+      callback(error as Error);
+    }
+  },
 });
 
 // Cover / background images become data: URLs shown to every guest, so only real images are accepted
@@ -80,36 +91,15 @@ const getIp = (req: Request) => req.ip || req.socket.remoteAddress;
 router.put('/events/:id', authenticateToken, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
-    const { title, name, description, category, startAt, endAt, location, capacity, status, maxEntriesPerInvitation } = req.body;
-
-    const eventTitle = String(title || name || '').trim();
-    if (eventTitle && eventTitle.length < 2) {
-      res.status(400).json({ success: false, error: 'O nome do evento deve ter no mínimo 2 caracteres.' });
-      return;
-    }
-
-    const updatePayload: Record<string, any> = { updatedAt: new Date() };
-    if (eventTitle) updatePayload.title = eventTitle;
-    if (description !== undefined) updatePayload.description = description;
-    if (category !== undefined) updatePayload.category = category;
-    if (startAt !== undefined) {
-      updatePayload.startAt = startAt ? new Date(startAt) : null;
-      updatePayload.startDate = updatePayload.startAt;
-    }
-    if (endAt !== undefined) {
-      updatePayload.endAt = endAt ? new Date(endAt) : null;
-      updatePayload.endDate = updatePayload.endAt;
-    }
-    if (location !== undefined) updatePayload.location = location;
-    if (capacity !== undefined) updatePayload.capacity = Number(capacity) || null;
-    if (status !== undefined) updatePayload.status = status;
-    if (maxEntriesPerInvitation !== undefined) updatePayload.maxEntriesPerInvitation = Number(maxEntriesPerInvitation) || 1;
-
-    const [updated] = await db
-      .update(events)
-      .set(updatePayload)
-      .where(eq(events.id, eventId))
-      .returning();
+    const { name, ...changes } = req.body ?? {};
+    // Same validation as the main PUT /api/events/:id; "name" is accepted as an alias of "title"
+    const updated = await eventService.updateEvent(
+      eventId,
+      req.user!.id,
+      { ...changes, title: changes.title || name || undefined },
+      req.user?.role,
+      req.user?.email
+    );
 
     res.status(200).json({
       success: true,
@@ -169,6 +159,10 @@ router.post(
       if (invitationTemplate !== undefined) updateData.invitationTemplate = parseInvitationTemplate(invitationTemplate);
       if (startAt !== undefined) {
         updateData.startAt = startAt ? new Date(startAt) : null;
+        if (updateData.startAt && isNaN(updateData.startAt.getTime())) {
+          res.status(400).json({ success: false, error: 'A data/hora de início do evento é inválida.' });
+          return;
+        }
         updateData.startDate = updateData.startAt;
       }
 
@@ -281,8 +275,8 @@ router.post(
 router.get('/events/:id/guests', authenticateToken, requireEventAdmin, requireEventFeature('invitations'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
-    const search = req.query.search as string;
-    const category = req.query.category as string;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const page = parseInt(req.query.page as string, 10) || 1;
     const limit = parseInt(req.query.limit as string, 10) || 50;
 
@@ -382,7 +376,7 @@ router.post('/events/:id/invitations', authenticateToken, requireEventAdmin, req
       return;
     }
 
-    if (!guestId) {
+    if (!Number.isInteger(Number(guestId)) || Number(guestId) <= 0) {
       res.status(400).json({ success: false, error: 'Informe o ID do convidado para gerar o convite.' });
       return;
     }
@@ -418,12 +412,15 @@ router.get('/events/:id/invitations', authenticateToken, requireEventAdmin, requ
     }
     if (search) {
       const term = `%${search}%`;
+      const entryCodes = [encryptSearchable(search.toUpperCase(), 'event_invitations.entry_code')];
       conditions.push(
         or(
           ilike(eventGuests.name, term),
           ilike(eventGuests.email, term),
           ilike(eventGuests.phone, term),
-          ilike(eventInvitations.entryCode, term)
+          // Part of the code only matches while it is not encrypted; the whole code always does
+          ilike(eventInvitations.entryCode, term),
+          sql`${eventInvitations.entryCode} IN ${entryCodes}`
         )!
       );
     }
@@ -815,15 +812,13 @@ router.post('/events/:id/deliveries/whatsapp', authenticateToken, requireEventAd
 router.post('/events/:id/readers', authenticateToken, requireEventAdmin, requireEventFeature('checkin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const eventId = req.eventAccess!.eventId;
-    const { userEmail, userId } = req.body;
-
-    const target = userEmail || userId;
-    if (!target) {
-      res.status(400).json({ success: false, error: 'Informe o e-mail ou ID do usuário leitor.' });
+    const { userEmail } = req.body;
+    if (typeof userEmail !== 'string' || !userEmail.trim()) {
+      res.status(400).json({ success: false, error: 'Informe o e-mail do leitor.' });
       return;
     }
 
-    const reader = await checkinService.addReader(eventId, target, req.user!.id, getIp(req));
+    const reader = await checkinService.addReader(eventId, userEmail, req.user!.id, getIp(req));
 
     // Send the reader their exclusive link; failing to e-mail must not undo the authorization
     const accessLink = await staffAccessService.getAccessLink('reader', eventId, reader.userId);

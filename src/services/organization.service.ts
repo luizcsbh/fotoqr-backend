@@ -173,6 +173,9 @@ export const organizationService = {
     if (ctx.organization.memberRole !== 'owner') {
       throw new PlanServiceError('Apenas o proprietário pode atualizar os dados da empresa.', 403, 'FORBIDDEN');
     }
+    if (document !== undefined && document !== null && typeof document !== 'string') {
+      throw new PlanServiceError('Informe um CPF/CNPJ válido.', 400);
+    }
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (cleanName.length < 2 || cleanName.length > 255) {
       throw new PlanServiceError('Informe um nome válido (2 a 255 caracteres).', 400);

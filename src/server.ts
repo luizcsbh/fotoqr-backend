@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { pool, checkDatabaseConnection } from './config/database.js';
 import { logger } from './utils/logger.js';
 import { ensureSchema } from './config/ensureSchema.js';
+import { assertEncryptionKeyMatches } from './services/dataEncryption.service.js';
 import { logModerationStatus } from './services/moderation.service.js';
 import { startModerationRetryJob } from './services/moderationRetry.service.js';
 import { startEventRetentionJob } from './services/eventRetention.service.js';
@@ -29,6 +30,8 @@ async function startServer() {
   }
 
   await ensureSchema();
+  // A wrong or missing key must stop the server instead of mixing data under two keys
+  await assertEncryptionKeyMatches();
 
   // Content moderation: report whether it is on, and re-check photos left unchecked by API outages
   logModerationStatus();

@@ -11,6 +11,8 @@
     "reset-password": "tsx src/scripts/reset-password.ts",
     "dev:teste": "node scripts/dev-teste.mjs",
     "retention": "tsx src/scripts/process-event-retention.ts",
+    "reset-2fa": "tsx src/scripts/reset-2fa.ts",
+    "encrypt-data": "tsx src/scripts/encrypt-data.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "migrate": "drizzle-kit push"
@@ -36,7 +38,7 @@
     "qrcode": "^1.5.4",
     "sharp": "^0.35.5",
     "uuid": "^11.1.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.2/xlsx-0.20.2.tgz"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",

@@ -8,6 +8,7 @@ import { planService } from '../services/plan.service.js';
 import { quotaService } from '../services/quota.service.js';
 import { paymentGateway } from '../services/paymentGateway.service.js';
 import { isSuperAdminEmail } from '../middleware/rbac.js';
+import { widenEncryptedColumns } from '../services/dataEncryption.service.js';
 
 /**
  * Idempotently ensures the Super Admin accounts configured in .env exist with super_admin role
@@ -535,5 +536,39 @@ export async function ensureSchema(): Promise<void> {
     } catch (err) {
       logger.error('Falha ao aplicar ajustes de schema na inicialização (pagamentos dos planos):', err);
     }
+  }
+
+  try {
+    // Two-step verification (see migration 0024)
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS user_two_factor (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        secret TEXT NOT NULL,
+        enabled_at TIMESTAMPTZ,
+        last_used_step INTEGER,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS user_recovery_codes (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code_hash VARCHAR(64) NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS user_recovery_codes_user_idx ON user_recovery_codes(user_id)
+    `);
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (verificação em duas etapas):', err);
+  }
+
+  try {
+    await widenEncryptedColumns();
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (colunas criptografadas):', err);
   }
 }

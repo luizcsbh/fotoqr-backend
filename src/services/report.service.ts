@@ -16,6 +16,7 @@ import {
 } from '../models/schema.js';
 import { eq, and, sql, desc } from 'drizzle-orm';
 import * as xlsx from 'xlsx';
+import { escapeCsvFormula } from '../utils/csv.js';
 
 export interface DashboardMetrics {
   totalGuests: number;
@@ -416,7 +417,12 @@ export class ReportService {
       data = rows;
     }
 
-    const worksheet = xlsx.utils.json_to_sheet(data);
+    // XLSX cells are typed as text and never run as formulas, so only the CSV needs escaping
+    const rows =
+      format === 'csv'
+        ? data.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, escapeCsvFormula(value)])))
+        : data;
+    const worksheet = xlsx.utils.json_to_sheet(rows);
     const workbook = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(workbook, worksheet, 'Relatório');
 

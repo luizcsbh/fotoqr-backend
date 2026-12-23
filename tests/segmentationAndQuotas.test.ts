@@ -61,7 +61,7 @@ function makeContext(slug: string, overrides?: Partial<AccountContext['usage']>)
 describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
   const app = createApp();
   const userToken = generateJWT(REGULAR_USER as never);
-  const superToken = generateJWT(SUPER_ADMIN as never);
+  const superToken = generateJWT(SUPER_ADMIN as never, { mfa: true });
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -312,21 +312,33 @@ describe('User Segmentation, Storage Quotas & Plan Migration Policy', () => {
     expect(previewRes.body.data.allowed).toBe(false);
     expect(previewRes.body.data.blockers[0].code).toBe('MIGRATION_STORAGE_EXCEEDS_LIMIT');
 
-    // Without a gateway (production), the plan is activated without payment
+    // Without a gateway (production), a paid plan is not activated by the customer
     vi.spyOn(paymentGateway, 'get').mockReturnValue(null);
     const selectSpy = vi.spyOn(planService, 'selectPlanForUser').mockResolvedValueOnce({
-      context: makeContext('company_pro'),
+      context: makeContext('personal_free'),
       migration: { eventsPaused: 0, membersRemoved: 0 },
     });
+
+    const paidRes = await request(app)
+      .post('/api/plans/select')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ planSlug: 'company_pro', companyName: 'Minha Produtora', acceptPolicy: true });
+    expect(paidRes.status).toBe(402);
+    const typeRes = await request(app)
+      .patch('/api/plans/account-type')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ accountType: 'company', acceptPolicy: true });
+    expect(typeRes.status).toBe(402);
+    expect(selectSpy).not.toHaveBeenCalled();
 
     const selectRes = await request(app)
       .post('/api/plans/select')
       .set('Authorization', `Bearer ${userToken}`)
-      .send({ planSlug: 'company_pro', companyName: 'Minha Produtora', acceptPolicy: true });
+      .send({ planSlug: 'personal_free', acceptPolicy: true });
 
     expect(selectRes.status).toBe(200);
-    expect(selectRes.body.data.plan.slug).toBe('company_pro');
-    expect(selectSpy).toHaveBeenCalledWith(REGULAR_USER.id, 'company_pro', 'Minha Produtora', true);
+    expect(selectRes.body.data.plan.slug).toBe('personal_free');
+    expect(selectSpy).toHaveBeenCalledWith(REGULAR_USER.id, 'personal_free', undefined, true);
   });
 
   it('protects super admin plan grant routes and allows manual plan updates for super admin', async () => {

@@ -41,7 +41,7 @@ const galleryPage = (photos: unknown[]) =>
 
 describe('Super admin access to every photo', () => {
   const app = createApp();
-  const superToken = generateJWT(SUPER_ADMIN as never);
+  const superToken = generateJWT(SUPER_ADMIN as never, { mfa: true });
   const userToken = generateJWT(OTHER_USER as never);
 
   beforeEach(() => {

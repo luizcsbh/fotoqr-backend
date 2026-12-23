@@ -14,6 +14,8 @@ import { quotaService } from './quota.service.js';
 import { aiQuotaService } from './aiQuota.service.js';
 import { sanitizeMapsUrl } from '../utils/maps.js';
 import { reportService } from './report.service.js';
+import { HttpError } from '../utils/httpError.js';
+import { MAX_DB_ID } from '../utils/dbErrors.js';
 
 export interface CreateEventDTO {
   title: string;
@@ -23,6 +25,10 @@ export interface CreateEventDTO {
   start_date?: string | Date;
   endDate?: string | Date;
   end_date?: string | Date;
+  startAt?: string | Date;
+  start_at?: string | Date;
+  endAt?: string | Date;
+  end_at?: string | Date;
   storageMode?: 'fallback';
   enableDjPlaylist?: boolean;
   enable_dj_playlist?: boolean;
@@ -59,6 +65,9 @@ export interface EventStats {
   hideAds?: boolean;
 }
 
+/** Values accepted for events.status (an event may also keep the value it already has). */
+const EVENT_STATUSES = ['published'];
+
 export class EventService {
   /**
    * Creates a new photo album event.
@@ -66,7 +75,7 @@ export class EventService {
   async createEvent(userId: number, data: CreateEventDTO): Promise<EventWithQR> {
     const validation = validateEventInput(data);
     if (!validation.valid) {
-      throw new Error(validation.errors.join(' '));
+      throw new HttpError(validation.errors.join(' '), 400);
     }
 
     const { organizationId } = await planService.ensureUserOrganization(userId);
@@ -94,8 +103,9 @@ export class EventService {
     const uuid = uuidv4();
     const storageMode = 'fallback';
 
-    const rawStart = data.startDate || data.start_date || data.eventDate;
-    const rawEnd = data.endDate || data.end_date;
+    // Same aliases validateEventInput accepts
+    const rawStart = data.startDate || data.start_date || data.startAt || data.start_at || data.eventDate;
+    const rawEnd = data.endDate || data.end_date || data.endAt || data.end_at;
     const startDate = rawStart ? new Date(rawStart) : null;
     const endDate = rawEnd ? new Date(rawEnd) : null;
     const eventDate = startDate || (data.eventDate ? new Date(data.eventDate) : null);
@@ -168,15 +178,35 @@ export class EventService {
 
     const canManage = await canAdminEvent({ id: userId, role, email }, event.id);
     if (!canManage) {
-      throw new Error('Você não possui permissão para editar este evento.');
+      throw new HttpError('Você não possui permissão para editar este evento.', 403);
     }
 
     if (data.title !== undefined) {
       if (typeof data.title !== 'string' || data.title.trim().length === 0) {
-        throw new Error('O título do evento é obrigatório.');
+        throw new HttpError('O título do evento é obrigatório.', 400);
       }
       if (data.title.trim().length < 2) {
-        throw new Error('O título do evento deve ter pelo menos 2 caracteres.');
+        throw new HttpError('O título do evento deve ter pelo menos 2 caracteres.', 400);
+      }
+      if (data.title.trim().length > 255) {
+        throw new HttpError('O título do evento deve ter no máximo 255 caracteres.', 400);
+      }
+    }
+    if (data.description !== undefined && data.description !== null) {
+      if (typeof data.description !== 'string') {
+        throw new HttpError('A descrição deve ser um texto válido.', 400);
+      }
+      if (data.description.length > 2000) {
+        throw new HttpError('A descrição deve ter no máximo 2000 caracteres.', 400);
+      }
+    }
+    if (data.status !== undefined && data.status !== event.status && !EVENT_STATUSES.includes(data.status)) {
+      throw new HttpError('Status do evento inválido.', 400);
+    }
+    if (data.capacity) {
+      const capacity = Number(data.capacity);
+      if (!Number.isInteger(capacity) || capacity < 0 || capacity > MAX_DB_ID) {
+        throw new HttpError('A capacidade do evento deve ser um número inteiro válido.', 400);
       }
     }
 
@@ -213,6 +243,9 @@ export class EventService {
     const rawStart = data.startAt ?? data.start_at ?? data.startDate ?? data.start_date ?? data.eventDate ?? data.event_date;
     if (rawStart !== undefined) {
       const parsed = rawStart ? new Date(rawStart) : null;
+      if (parsed && isNaN(parsed.getTime())) {
+        throw new HttpError('A data/hora de início do evento é inválida.', 400);
+      }
       updatePayload.startAt = parsed;
       updatePayload.startDate = parsed;
       updatePayload.eventDate = parsed;
@@ -222,22 +255,52 @@ export class EventService {
     if (rawEnd !== undefined) {
       const parsed = rawEnd ? new Date(rawEnd) : null;
       if (!parsed || isNaN(parsed.getTime())) {
-        throw new Error('A data e hora de término do evento são obrigatórias e devem ser válidas.');
+        throw new HttpError('A data e hora de término do evento são obrigatórias e devem ser válidas.', 400);
       }
       updatePayload.endAt = parsed;
       updatePayload.endDate = parsed;
     } else {
       const existingEnd = event.endAt || event.endDate;
       if (!existingEnd) {
-        throw new Error('A data e hora de término do evento são obrigatórias.');
+        throw new HttpError('A data e hora de término do evento são obrigatórias.', 400);
+      }
+    }
+    if (rawStart !== undefined || rawEnd !== undefined) {
+      const start = rawStart !== undefined ? updatePayload.startAt : event.startAt || event.startDate;
+      const end = rawEnd !== undefined ? updatePayload.endAt : event.endAt || event.endDate;
+      if (start && end && end < start) {
+        throw new HttpError('A data/hora de término não pode ser anterior à data/hora de início.', 400);
       }
     }
 
-    if (data.isActive !== undefined || data.is_active !== undefined) {
-      updatePayload.isActive = Boolean(data.isActive ?? data.is_active);
+    // The edit form always sends the current values, so plan limits only apply when something is turned on
+    const orgId = event.organizationId ?? (await planService.resolveEventOrganizationId(event.id));
+    const isActive = data.isActive ?? data.is_active;
+    if (isActive !== undefined && isActive !== null) {
+      if (typeof isActive !== 'boolean') {
+        throw new HttpError('O campo "isActive" deve ser verdadeiro ou falso.', 400);
+      }
+      if (isActive && !event.isActive && orgId) {
+        await quotaService.assertCanActivateEvent(orgId);
+      }
+      updatePayload.isActive = isActive;
     }
-    if (data.enableDjPlaylist !== undefined || data.enable_dj_playlist !== undefined) {
-      updatePayload.enableDjPlaylist = Boolean(data.enableDjPlaylist ?? data.enable_dj_playlist);
+    const enableDjPlaylist = data.enableDjPlaylist ?? data.enable_dj_playlist;
+    if (enableDjPlaylist !== undefined && enableDjPlaylist !== null) {
+      if (typeof enableDjPlaylist !== 'boolean') {
+        throw new HttpError('O campo "enableDjPlaylist" deve ser verdadeiro ou falso.', 400);
+      }
+      if (enableDjPlaylist && !event.enableDjPlaylist && !isSuper) {
+        const ctx = await planService.getEventContext(event.id);
+        if (ctx && !ctx.plan.features.djPlaylist) {
+          throw new PlanServiceError(
+            `A playlist de DJ não está incluída no plano ${ctx.plan.name}. Faça upgrade para ativar.`,
+            403,
+            'FEATURE_NOT_IN_PLAN'
+          );
+        }
+      }
+      updatePayload.enableDjPlaylist = enableDjPlaylist;
     }
     if (data.requirePhotoApproval !== undefined || data.require_photo_approval !== undefined) {
       const requirePhotoApproval = Boolean(data.requirePhotoApproval ?? data.require_photo_approval);
@@ -280,6 +343,10 @@ export class EventService {
       .where(eq(events.id, event.id))
       .returning();
 
+    if (orgId && updatedEvent.isActive !== event.isActive) {
+      await quotaService.recalculateUsage(orgId);
+    }
+
     logger.info(`Evento ID ${event.id} atualizado com sucesso. UUID e QR Code mantidos intactos (${event.uuid})`);
     return this.withQRCode(updatedEvent);
   }
@@ -296,7 +363,10 @@ export class EventService {
       return this.getEventByUuid(trimmed);
     }
 
+    // Without a user there is no permission to check: answer as if the event did not exist
     const numericId = Number(trimmed);
+    if (!userId || numericId > MAX_DB_ID) return null;
+
     const [event] = await db
       .select()
       .from(events)
@@ -305,10 +375,8 @@ export class EventService {
 
     if (!event) return null;
 
-    if (userId) {
-      const allowed = await canAdminEvent({ id: userId, role, email }, event.id);
-      if (!allowed) return null;
-    }
+    const allowed = await canAdminEvent({ id: userId, role, email }, event.id);
+    if (!allowed) return null;
 
     return this.withQRCode(event);
   }

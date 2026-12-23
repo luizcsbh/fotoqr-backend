@@ -8,6 +8,7 @@ import path from 'path';
 
 import { env } from './config/env.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
+import { resolveClientIp } from './middleware/clientIp.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 // Route imports
@@ -31,6 +32,9 @@ export const createApp = (): Express => {
 
   // Trust proxy for rate limiting and secure cookies behind reverse proxies (Render, Cloudflare)
   app.set('trust proxy', 1);
+
+  // Visitor's address behind Netlify: before anything that logs or limits by IP
+  app.use(resolveClientIp);
 
   // Security Headers
   app.use(

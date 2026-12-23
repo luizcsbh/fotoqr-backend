@@ -35,7 +35,7 @@ export interface PaymentGateway {
 export const paymentGateway = {
   /**
    * The test gateway takes no money, so it is never used in production, where anyone could get a paid
-   * plan with a test card. With no gateway, plans are activated without payment.
+   * plan with a test card. With no gateway, paid plans are only granted by an administrator.
    */
   get(): PaymentGateway | null {
     return env.NODE_ENV === 'production' ? null : testPaymentGateway;

@@ -11,8 +11,9 @@ import { logger } from '../utils/logger.js';
 import { deliveryService } from './delivery.service.js';
 import { escapeHtml } from '../utils/html.js';
 import { isUniqueViolation } from '../utils/dbErrors.js';
+import { isObviousPassword } from '../utils/commonPasswords.js';
 import { forgetTokenVersion } from '../middleware/auth.js';
-import { effectiveRole } from '../middleware/rbac.js';
+import { effectiveRole, isSuperAdminEmail } from '../middleware/rbac.js';
 import { planService } from './plan.service.js';
 
 export interface PasswordRegistration {
@@ -30,6 +31,12 @@ export class AuthServiceError extends Error {
     this.name = 'AuthServiceError';
   }
 }
+
+/** Hash (same cost as the real ones) of a discarded random password. */
+const UNUSABLE_PASSWORD_HASH = '$2a$12$BHGlZPUMy7rzdZnZcBIn1un4szJdU6hIMlytsDH4b1.oWYHYP4iWC';
+
+const OBVIOUS_PASSWORD_MESSAGE =
+  'Esta senha é fácil de adivinhar. Evite palavras comuns, sequências, anos e o seu nome ou e-mail.';
 
 export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
 
@@ -58,7 +65,7 @@ function validatePassword(password: string): void {
  * Rules for a password the user is choosing now (change / reset). Login keeps
  * the basic length check so accounts with older, simpler passwords can still sign in.
  */
-export function validateNewPasswordStrength(password: string): void {
+export function validateNewPasswordStrength(password: string, personal: string[] = []): void {
   validatePassword(password);
   const missing: string[] = [];
   if (!/[A-Z]/.test(password)) missing.push('uma letra maiúscula');
@@ -67,6 +74,9 @@ export function validateNewPasswordStrength(password: string): void {
   if (!/[^A-Za-z0-9]/.test(password)) missing.push('um caractere especial');
   if (missing.length > 0) {
     throw new AuthServiceError(`A senha precisa ter pelo menos ${missing.join(', ')}.`, 400);
+  }
+  if (isObviousPassword(password, personal)) {
+    throw new AuthServiceError(OBVIOUS_PASSWORD_MESSAGE, 400);
   }
 }
 
@@ -102,7 +112,7 @@ export async function registerWithPassword({
   }
 
   validateEmail(normalizedEmail);
-  validateNewPasswordStrength(password);
+  validateNewPasswordStrength(password, [normalizedName, normalizedEmail]);
   if (normalizedName.length < 2 || normalizedName.length > 255) {
     throw new AuthServiceError('Informe um nome entre 2 e 255 caracteres.', 400);
   }
@@ -118,6 +128,12 @@ export async function registerWithPassword({
 
   if (existingUser) {
     throw new AuthServiceError('Este e-mail já possui uma conta. Entre com o método usado no cadastro.', 409);
+  }
+
+  // Super admin rights come from the e-mail alone and sign-up does not verify who owns it, so these
+  // accounts are only created by the server (SUPER_ADMIN_PASSWORD)
+  if (isSuperAdminEmail(normalizedEmail)) {
+    throw new AuthServiceError('Não é possível criar uma conta com este e-mail.', 403);
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
@@ -159,7 +175,9 @@ export async function loginWithPassword(email: string, password: string): Promis
     .where(and(sql`lower(${users.email}) = ${normalizedEmail}`, sql`${users.passwordHash} IS NOT NULL`))
     .limit(1);
 
-  if (!user || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+  // Always compares, so the response time does not tell whether the e-mail has an account
+  const isPasswordValid = await bcrypt.compare(password, user?.passwordHash ?? UNUSABLE_PASSWORD_HASH);
+  if (!user?.passwordHash || !isPasswordValid) {
     throw new AuthServiceError('E-mail ou senha inválidos.', 401);
   }
 
@@ -202,6 +220,7 @@ export async function changePassword(
   if (!user.passwordHash || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
     throw new AuthServiceError('A senha atual está incorreta.', 400);
   }
+  validateNewPasswordStrength(newPassword, [user.name, user.email]);
   if (await bcrypt.compare(newPassword, user.passwordHash)) {
     throw new AuthServiceError('A nova senha deve ser diferente da senha atual.', 400);
   }
@@ -271,9 +290,9 @@ export async function getUserAvatar(userId: number): Promise<{ data: Buffer; mim
 }
 
 /**
- * Generates an application JWT for session management.
+ * Generates an application JWT for session management. `mfa`: the session passed the second step.
  */
-export function generateJWT(user: User | AuthUser): string {
+export function generateJWT(user: User | AuthUser, { mfa = false } = {}): string {
   const payload: AuthUser = {
     id: user.id,
     email: user.email,
@@ -281,6 +300,7 @@ export function generateJWT(user: User | AuthUser): string {
     role: effectiveRole((user as any).role, user.email),
     avatarUrl: user.avatarUrl,
     tv: (user as any).tokenVersion ?? (user as any).tv ?? 0,
+    ...(mfa && { mfa: true }),
   };
 
   return jwt.sign(payload, env.JWT_SECRET, {
@@ -409,7 +429,7 @@ export async function resetPasswordWithToken(
   newPassword: string
 ): Promise<void> {
   validateEmail(email);
-  validateNewPasswordStrength(newPassword);
+  validateNewPasswordStrength(newPassword, [email]);
   if (typeof rawToken !== 'string' || !/^[0-9a-f]{96}$/i.test(rawToken.trim())) {
     throw new AuthServiceError('Token inválido ou expirado.', 400);
   }

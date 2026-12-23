@@ -18,6 +18,7 @@ import PDFDocument from 'pdfkit';
 import { isUniqueViolation } from '../utils/dbErrors.js';
 import { planService } from './plan.service.js';
 import { buildGoogleMapsSearchUrl } from '../utils/maps.js';
+import { storedCandidates } from '../utils/encryption.js';
 
 export interface IssuedInvitation {
   id: number;
@@ -100,14 +101,16 @@ export class InvitationService {
   }
 
   /**
-   * Values to match against `token_hash` for a token taken from an invitation link.
+   * Values `token_hash` may hold for a token taken from an invitation link.
    * Links carry either the raw token (right after creation) or the stored hash (lists, e-mails,
    * PDFs). Both are 64 hex chars, so the length alone cannot tell them apart: try both.
    */
   tokenHashCandidates(tokenOrHash: string): string[] {
     const clean = String(tokenOrHash ?? '').trim();
     if (!clean) return [];
-    return Array.from(new Set([clean.toLowerCase(), this.hashToken(clean)]));
+    return [clean.toLowerCase(), this.hashToken(clean)].flatMap((hash) =>
+      storedCandidates(hash, 'event_invitations.token_hash')
+    );
   }
 
   /**
@@ -119,7 +122,7 @@ export class InvitationService {
     const [row] = await db
       .select({ id: eventInvitations.id })
       .from(eventInvitations)
-      .where(inArray(eventInvitations.tokenHash, candidates))
+      .where(sql`${eventInvitations.tokenHash} IN ${candidates}`)
       .limit(1);
     return row ? row.id : null;
   }
@@ -412,7 +415,7 @@ export class InvitationService {
       .from(eventInvitations)
       .innerJoin(eventGuests, eq(eventInvitations.guestId, eventGuests.id))
       .innerJoin(events, eq(eventInvitations.eventId, events.id))
-      .where(inArray(eventInvitations.tokenHash, candidates))
+      .where(sql`${eventInvitations.tokenHash} IN ${candidates}`)
       .limit(1);
 
     if (rows.length === 0) return null;

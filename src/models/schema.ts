@@ -15,6 +15,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 import type { QRCustomization } from '../utils/qrCustomization.js';
+import { encryptedText, searchableEncryptedText } from '../utils/encryption.js';
 
 export type AccountType = 'personal' | 'company';
 export type OrganizationMemberRole = 'owner' | 'admin' | 'operator';
@@ -228,7 +229,7 @@ export const eventGuests = pgTable(
     email: varchar('email', { length: 255 }),
     phone: varchar('phone', { length: 50 }),
     category: varchar('category', { length: 100 }).default('Convidado').notNull(),
-    notes: text('notes'),
+    notes: encryptedText('notes', 'event_guests.notes'),
     externalId: varchar('external_id', { length: 100 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -251,8 +252,8 @@ export const eventInvitations = pgTable(
     guestId: integer('guest_id')
       .notNull()
       .references(() => eventGuests.id, { onDelete: 'cascade' }),
-    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
-    entryCode: varchar('entry_code', { length: 8 }),
+    tokenHash: searchableEncryptedText('token_hash', 'event_invitations.token_hash').notNull(),
+    entryCode: searchableEncryptedText('entry_code', 'event_invitations.entry_code'),
     status: varchar('status', { length: 50 }).default('pending').notNull(),
     maxEntries: integer('max_entries').default(1).notNull(),
     usedEntries: integer('used_entries').default(0).notNull(),
@@ -306,7 +307,7 @@ export const eventMessages = pgTable(
       .notNull()
       .references(() => events.id, { onDelete: 'cascade' }),
     guestName: varchar('guest_name', { length: 80 }).notNull(),
-    guestPhone: varchar('guest_phone', { length: 20 }).notNull(),
+    guestPhone: encryptedText('guest_phone', 'event_messages.guest_phone').notNull(),
     message: text('message').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -417,7 +418,7 @@ export const eventSurveyLinks = pgTable(
     guestId: integer('guest_id')
       .notNull()
       .references(() => eventGuests.id, { onDelete: 'cascade' }),
-    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+    tokenHash: searchableEncryptedText('token_hash', 'event_survey_links.token_hash').notNull(),
     scheduledAt: timestamp('scheduled_at', { withTimezone: true }).notNull(),
     sentAt: timestamp('sent_at', { withTimezone: true }),
     eligibilityOverride: boolean('eligibility_override').default(false).notNull(),
@@ -722,6 +723,35 @@ export const passwordResetTokens = pgTable(
   }
 );
 
+// Two-step verification: the secret shared with the person's authenticator app
+export const userTwoFactor = pgTable('user_two_factor', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  secret: encryptedText('secret', 'user_two_factor.secret').notNull(),
+  // Null while the person has not confirmed the first code
+  enabledAt: timestamp('enabled_at', { withTimezone: true }),
+  // 30-second step of the last accepted code, so none is accepted twice
+  lastUsedStep: integer('last_used_step'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const userRecoveryCodes = pgTable(
+  'user_recovery_codes',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeHash: varchar('code_hash', { length: 64 }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('user_recovery_codes_user_idx').on(table.userId)]
+);
+
 export const passwordResetTokensRelations = relations(passwordResetTokens, ({ one }) => ({
   user: one(users, {
     fields: [passwordResetTokens.userId],
@@ -761,7 +791,7 @@ export const organizations = pgTable(
     ownerUserId: integer('owner_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    document: varchar('document', { length: 32 }),
+    document: encryptedText('document', 'organizations.document'),
     logoUrl: text('logo_url'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -978,7 +1008,7 @@ export const planPayments = pgTable(
     paymentCode: text('payment_code'),
     cardLast4: varchar('card_last4', { length: 4 }),
     customerName: varchar('customer_name', { length: 255 }).notNull(),
-    customerDocument: varchar('customer_document', { length: 14 }).notNull(),
+    customerDocument: encryptedText('customer_document', 'plan_payments.customer_document').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     paidAt: timestamp('paid_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

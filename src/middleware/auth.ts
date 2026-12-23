@@ -3,8 +3,9 @@ import jwt from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
 import { env } from '../config/env.js';
 import { db } from '../config/database.js';
-import { users } from '../models/schema.js';
-import { effectiveRole } from './rbac.js';
+import { eventDjs, eventReaders, users } from '../models/schema.js';
+import { effectiveRole, isSuperAdminEmail } from './rbac.js';
+import { staffSessionKey } from '../utils/staffSession.js';
 
 /**
  * Restricted session opened by a staff member's exclusive link (DJ console or portaria reader).
@@ -14,6 +15,9 @@ export interface StaffScope {
   kind: 'dj' | 'reader';
   eventId: number;
   eventUuid: string;
+  /** Row of the DJ/reader authorization and fingerprint of the link that opened the session */
+  rowId?: number;
+  key?: string;
 }
 
 export interface AuthUser {
@@ -24,6 +28,8 @@ export interface AuthUser {
   avatarUrl?: string | null;
   /** Session version (users.token_version) the token was issued for */
   tv?: number;
+  /** The session passed the second step of the login (or was open when it was turned on) */
+  mfa?: boolean;
   /** Present only on sessions opened through an exclusive staff link */
   scope?: StaffScope;
 }
@@ -32,6 +38,7 @@ export interface AuthUser {
 export const STAFF_COOKIE = 'fotoqr_staff_token';
 
 const ANY_STAFF_ROUTES: Array<[string, RegExp]> = [['GET', /^\/api\/auth\/me$/]];
+const EVENT_ROUTE = /^\/api\/events\/([^/]+)/;
 const STAFF_ALLOWED_ROUTES: Record<StaffScope['kind'], Array<[string, RegExp]>> = {
   dj: [
     ['GET', /^\/api\/events\/[^/]+\/music$/],
@@ -42,12 +49,54 @@ const STAFF_ALLOWED_ROUTES: Record<StaffScope['kind'], Array<[string, RegExp]>> 
   reader: [['POST', /^\/api(\/v1)?\/checkin\/validate$/]],
 };
 
-/** Whether a staff-link session may call this route (anything else is off-limits, dashboard included). */
+/**
+ * Whether a staff-link session may call this route (anything else is off-limits, dashboard included).
+ * The event must be the one the link was issued for, whatever else the account behind it can access.
+ */
 function isAllowedForScope(req: Request, scope: StaffScope): boolean {
   const path = req.originalUrl.split('?')[0].replace(/\/+$/, '');
-  return [...ANY_STAFF_ROUTES, ...STAFF_ALLOWED_ROUTES[scope.kind]].some(
+  const isStaffRoute = [...ANY_STAFF_ROUTES, ...STAFF_ALLOWED_ROUTES[scope.kind]].some(
     ([method, pattern]) => req.method === method && pattern.test(path)
   );
+  if (!isStaffRoute) return false;
+
+  const requestedEvent = EVENT_ROUTE.exec(path)?.[1] ?? (path.endsWith('/checkin/validate') ? req.body?.eventId : null);
+  return requestedEvent === null || [String(scope.eventId), scope.eventUuid].includes(String(requestedEvent));
+}
+
+/** False once the DJ/reader was removed or their link regenerated: the session ends with the link. */
+async function isStaffSessionCurrent(scope: StaffScope): Promise<boolean> {
+  if (!scope.rowId || !scope.key) return false;
+  const table = scope.kind === 'dj' ? eventDjs : eventReaders;
+  const [row] = await db
+    .select({ active: table.active, nonce: table.accessNonce })
+    .from(table)
+    .where(eq(table.id, scope.rowId))
+    .limit(1);
+  return Boolean(row?.active && row.nonce && staffSessionKey(row.nonce) === scope.key);
+}
+
+const TWO_FACTOR_SETUP_ROUTES = /^\/api\/auth\/(me|2fa(\/(setup|enable))?)$/;
+
+/** Two-step verification is mandatory for super admins: without it the account does nothing else. */
+export const needsTwoFactorSetup = (user: AuthUser): boolean =>
+  !user.scope && !user.mfa && isSuperAdminEmail(user.email);
+
+const isBlockedUntilTwoFactor = (req: Request, user: AuthUser): boolean =>
+  needsTwoFactorSetup(user) && !TWO_FACTOR_SETUP_ROUTES.test(req.originalUrl.split('?')[0].replace(/\/+$/, ''));
+
+function toRequestUser(decoded: AuthUser): AuthUser {
+  const { scope } = decoded;
+  return {
+    id: decoded.id,
+    email: decoded.email,
+    name: decoded.name,
+    // A staff link never carries the account's own role (it may belong to a super admin)
+    role: scope ? scope.kind : effectiveRole(decoded.role, decoded.email),
+    avatarUrl: decoded.avatarUrl || null,
+    ...(decoded.mfa && { mfa: true }),
+    ...(scope && { scope: { kind: scope.kind, eventId: scope.eventId, eventUuid: scope.eventUuid } }),
+  };
 }
 
 // Short cache so authenticated requests do not hit the database every time
@@ -93,6 +142,7 @@ async function decodeValidToken(token: string): Promise<AuthUser | null> {
     return null;
   }
   if ((decoded.tv ?? 0) !== version) return null;
+  if (decoded.scope && !(await isStaffSessionCurrent(decoded.scope))) return null;
   return decoded;
 }
 
@@ -108,7 +158,7 @@ declare global {
 /**
  * Extracts JWT token from HTTP-only cookie or Authorization header.
  */
-function extractToken(req: Request): string | null {
+export function extractToken(req: Request): string | null {
   // A regular login wins over a staff-link session in the same browser
   if (req.cookies && (req.cookies.fotoqr_token || req.cookies.token || req.cookies[STAFF_COOKIE])) {
     return req.cookies.fotoqr_token || req.cookies.token || req.cookies[STAFF_COOKIE];
@@ -163,14 +213,16 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     return;
   }
 
-  req.user = {
-    id: decoded.id,
-    email: decoded.email,
-    name: decoded.name,
-    role: effectiveRole(decoded.role, decoded.email),
-    avatarUrl: decoded.avatarUrl || null,
-    ...(decoded.scope && { scope: decoded.scope }),
-  };
+  if (isBlockedUntilTwoFactor(req, decoded)) {
+    res.status(403).json({
+      success: false,
+      code: 'TWO_FACTOR_SETUP_REQUIRED',
+      error: 'Ative a verificação em duas etapas para usar a conta de super admin.',
+    });
+    return;
+  }
+
+  req.user = toRequestUser(decoded);
   next();
 }
 
@@ -187,15 +239,8 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
   try {
     const decoded = await decodeValidToken(token);
     // A staff-link session outside its console is treated as anonymous on public routes
-    if (decoded && (!decoded.scope || isAllowedForScope(req, decoded.scope))) {
-      req.user = {
-        id: decoded.id,
-        email: decoded.email,
-        name: decoded.name,
-        role: effectiveRole(decoded.role, decoded.email),
-        avatarUrl: decoded.avatarUrl || null,
-        ...(decoded.scope && { scope: decoded.scope }),
-      };
+    if (decoded && (!decoded.scope || isAllowedForScope(req, decoded.scope)) && !isBlockedUntilTwoFactor(req, decoded)) {
+      req.user = toRequestUser(decoded);
     }
   } catch {
     // Silently continue without user context

@@ -14,9 +14,19 @@ import {
 } from '../services/auth.service.js';
 import { billingService } from '../services/billing.service.js';
 import { auditContext, recordAudit } from '../services/audit.service.js';
-import { optionalAuth, authenticateToken, STAFF_COOKIE } from '../middleware/auth.js';
+import { optionalAuth, authenticateToken, needsTwoFactorSetup, STAFF_COOKIE } from '../middleware/auth.js';
+import { serializeUserWithPlan, setAuthCookie } from '../utils/authSession.js';
+import { twoFactorService } from '../services/twoFactor.service.js';
+import twoFactorRoutes from './twoFactor.routes.js';
 import { effectiveRole } from '../middleware/rbac.js';
-import { authLimiter, registerLimiter } from '../middleware/rateLimiter.js';
+import {
+  changePasswordLimiter,
+  FORGOT_PASSWORD_ANSWER,
+  forgotPasswordLimiters,
+  loginLimiters,
+  registerLimiters,
+  resetPasswordLimiters,
+} from '../middleware/rateLimiter.js';
 import { User } from '../models/schema.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
@@ -35,41 +45,6 @@ const avatarUpload = multer({
   },
 });
 
-function setAuthCookie(res: Response, token: string): void {
-  res.cookie('fotoqr_token', token, {
-    httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    path: '/',
-  });
-}
-
-async function serializeUserWithPlan(user: User) {
-  let accountContext = null;
-  try {
-    accountContext = await planService.getAccountContextForUser(user.id);
-  } catch (err) {
-    logger.warn('Não foi possível carregar contexto de plano do usuário:', err);
-  }
-
-  return {
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    role: effectiveRole(user.role, user.email),
-    accountType: accountContext?.accountType ?? (user.accountType === 'company' ? 'company' : 'personal'),
-    avatarUrl: user.avatarUrl,
-    createdAt: user.createdAt,
-    ...(accountContext && {
-      organization: accountContext.organization,
-      plan: accountContext.plan,
-      subscription: accountContext.subscription,
-      usage: accountContext.usage,
-    }),
-  };
-}
-
 function serializeUser(user: User) {
   return {
     id: user.id,
@@ -82,7 +57,9 @@ function serializeUser(user: User) {
   };
 }
 
-router.post('/register', registerLimiter, authLimiter, async (req: Request, res: Response, next: NextFunction) => {
+router.use('/2fa', twoFactorRoutes);
+
+router.post('/register', registerLimiters, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, email, password, accountType, companyName, planSlug } = req.body ?? {};
     if (typeof planSlug === 'string' && planSlug) await billingService.assertPlanDoesNotRequirePayment(planSlug);
@@ -102,10 +79,15 @@ router.post('/register', registerLimiter, authLimiter, async (req: Request, res:
   }
 });
 
-router.post('/login', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/login', loginLimiters, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { email, password } = req.body ?? {};
     const user = await loginWithPassword(email, password);
+    if (await twoFactorService.isEnabled(user.id)) {
+      // No session yet: only the proof that the password was right, for POST /api/auth/2fa/login
+      res.status(200).json({ success: true, twoFactorRequired: true, challengeToken: twoFactorService.createChallenge(user) });
+      return;
+    }
     setAuthCookie(res, generateJWT(user));
     await recordAudit({
       actor: { id: user.id, email: user.email, name: user.name },
@@ -158,6 +140,7 @@ router.get('/me', optionalAuth, async (req: Request, res: Response) => {
     success: true,
     user: {
       ...req.user,
+      twoFactorSetupRequired: needsTwoFactorSetup(req.user),
       ...(accountContext && {
         accountType: accountContext.accountType,
         organization: accountContext.organization,
@@ -172,14 +155,14 @@ router.get('/me', optionalAuth, async (req: Request, res: Response) => {
 router.patch('/profile', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await updateProfile(req.user!.id, req.body?.name);
-    setAuthCookie(res, generateJWT(user));
+    setAuthCookie(res, generateJWT(user, { mfa: req.user!.mfa }));
     res.status(200).json({ success: true, user: serializeUser(user) });
   } catch (error) {
     next(error);
   }
 });
 
-router.put('/profile/password', authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+router.put('/profile/password', authenticateToken, changePasswordLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await changePassword(req.user!.id, req.body?.currentPassword, req.body?.newPassword);
     await recordAudit({
@@ -190,7 +173,7 @@ router.put('/profile/password', authenticateToken, async (req: Request, res: Res
       description: 'Senha alterada pelo próprio usuário',
     });
     // The password change signs out every other session; this one gets a fresh cookie
-    setAuthCookie(res, generateJWT(user));
+    setAuthCookie(res, generateJWT(user, { mfa: req.user!.mfa }));
     res.status(200).json({ success: true, message: 'Senha alterada com sucesso. As outras sessões foram encerradas.' });
   } catch (error) {
     next(error);
@@ -208,7 +191,7 @@ router.post(
         return;
       }
       const user = await updateAvatar(req.user!.id, req.file.buffer);
-      setAuthCookie(res, generateJWT(user));
+      setAuthCookie(res, generateJWT(user, { mfa: req.user!.mfa }));
       res.status(200).json({ success: true, user: serializeUser(user) });
     } catch (error) {
       next(error);
@@ -277,32 +260,20 @@ router.post('/logout', (req: Request, res: Response) => {
  * POST /api/auth/forgot-password
  * Requests a password reset link by e-mail.
  */
-router.post('/forgot-password', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { email } = req.body ?? {};
-    try {
-      await requestPasswordReset(email);
-    } catch (err) {
-      // A sending failure only happens for registered e-mails: answering with an error would reveal
-      // which e-mails have an account. Log it for the admin and give the same answer as always.
-      logger.error('Falha ao processar recuperação de senha:', err);
-    }
-    // Always respond with success (anti-enumeration)
-    res.status(200).json({
-      success: true,
-      message: 'Se este e-mail estiver cadastrado, você receberá as instruções em breve.',
-    });
-  } catch (error: any) {
-    // SMTP errors should propagate so the user knows to fix server config
-    next(error);
-  }
+router.post('/forgot-password', forgotPasswordLimiters, (req: Request, res: Response) => {
+  // Answered before the e-mail is sent: neither the content nor the response time may reveal which
+  // e-mails have an account. A sending failure is only logged, for the admin.
+  requestPasswordReset(req.body?.email).catch((err) => {
+    logger.error('Falha ao processar recuperação de senha:', err);
+  });
+  res.status(200).json(FORGOT_PASSWORD_ANSWER);
 });
 
 /**
  * POST /api/auth/reset-password
  * Resets the password using the token from the email link.
  */
-router.post('/reset-password', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/reset-password', resetPasswordLimiters, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { email, token, newPassword } = req.body ?? {};
     if (!email || !token || !newPassword) {

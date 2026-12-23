@@ -18,6 +18,29 @@ describe('validateNewPasswordStrength', () => {
   });
 });
 
+describe('obvious passwords', () => {
+  const PERSONAL = ['João Pereira', 'jpereira@studioluz.com.br'];
+
+  it.each([
+    'Senha123!', 'Password1!', 'P@ssw0rd!', 'S3nh@2026', 'Admin@123', 'Mudar@123', 'Qwerty2026#', 'Abcd1234!',
+    'Teste!123456', 'Aa1!Aa1!Aa1!', 'Brasil@2026', 'FotoQR@2026', '1q2w3e4R!', 'Flamengo#10', 'Aaaaaaa1!',
+    'Joao@1990', 'Pereira#2026', 'StudioLuz1!',
+  ])('rejects %s', (password) => {
+    expect(() => validateNewPasswordStrength(password, PERSONAL)).toThrow(/fácil de adivinhar/);
+  });
+
+  it.each(['Festa@2026', 'Xk9!vbTq#22pL', 'Cavalo-Bateria-7-Grampo', 'Senha!k9Qz', 'Lua#Verde88', 'mT7$wPz1qR', 'Testemunha#Rio4'])(
+    'accepts %s',
+    (password) => {
+      expect(() => validateNewPasswordStrength(password, PERSONAL)).not.toThrow();
+    }
+  );
+
+  it('only treats the name as predictable for its owner', () => {
+    expect(() => validateNewPasswordStrength('Pereira#2026', ['Ana', 'ana@example.com'])).not.toThrow();
+  });
+});
+
 describe('registration password rules', () => {
   it('rejects a weak password before touching the database', async () => {
     const { registerWithPassword } = await import('../src/services/auth.service.js');
