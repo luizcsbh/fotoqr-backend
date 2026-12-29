@@ -112,6 +112,29 @@ async function onLoginFailed(entry: AuditEntry): Promise<Alert[]> {
   return alerts;
 }
 
+/** Why a login with the right password (or Google) must still be confirmed by e-mail, or null. */
+async function findLoginSuspicion(
+  user: { id: number; email: string },
+  { device: name, ipAddress, isKnownBrowser }: { device: string; ipAddress: string | null; isKnownBrowser: boolean }
+): Promise<string | null> {
+  if ((await count('AUTH_LOGIN_FAILED', WINDOW, byEmail(user.email))) >= 5) return 'várias senhas erradas antes do acesso';
+  if (isKnownBrowser) return null;
+  const [history] = await db
+    .select({
+      logins: sql<number>`count(*)::int`,
+      onDevice: sql<number>`count(*) filter (where ${auditLogs.metadata}->>'device' = ${name})::int`,
+      onAddress: sql<number>`count(*) filter (where ${auditLogs.ipAddress} = ${ipAddress ?? ''})::int`,
+    })
+    .from(auditLogs)
+    .where(and(eq(auditLogs.action, 'AUTH_LOGIN'), eq(auditLogs.userId, user.id), sql`${auditLogs.metadata}->>'device' is not null`));
+  // The first login has nothing to be compared with
+  if (history.logins === 0) return null;
+  if (history.onDevice === 0) return 'aparelho novo';
+  // An address that proves nothing cannot vouch for a browser never seen before
+  if (!isAddressReliable()) return 'navegador novo';
+  return history.onAddress === 0 ? 'navegador e rede novos' : null;
+}
+
 /** Successful login: after a series of errors, on a device never seen, or a super admin elsewhere. */
 async function onLogin(entry: AuditEntry): Promise<Alert[]> {
   const person = await findPerson(entry);
@@ -154,7 +177,8 @@ async function onLogin(entry: AuditEntry): Promise<Alert[]> {
       message: `A conta ${person.email} entrou por um aparelho que ainda não tinha usado: ${origin(entry)}.`,
       admins: isAdmin,
       owner: person,
-      email: true,
+      // The PIN e-mail already told them about it
+      email: !entry.metadata?.confirmedByPin,
     });
   } else if (isAdmin && isAddressReliable() && history.logins > 1 && history.onAddress === 1) {
     alerts.push({
@@ -174,7 +198,7 @@ async function onLogin(entry: AuditEntry): Promise<Alert[]> {
 async function onWrongCode(entry: AuditEntry): Promise<Alert[]> {
   const person = await findPerson(entry);
   if (!person) return [];
-  const failures = await count('AUTH_2FA_FAILED', WINDOW, eq(auditLogs.userId, person.id));
+  const failures = await count(entry.action, WINDOW, eq(auditLogs.userId, person.id));
   if (failures < 3) return [];
   return [
     {
@@ -272,6 +296,7 @@ const RULES: Record<string, (entry: AuditEntry) => Promise<Alert[]>> = {
   AUTH_LOGIN_FAILED: onLoginFailed,
   AUTH_LOGIN: onLogin,
   AUTH_2FA_FAILED: onWrongCode,
+  AUTH_PIN_FAILED: onWrongCode,
   PASSWORD_CHANGE: onAccountChange,
   PASSWORD_RESET: onAccountChange,
   TWO_FACTOR_DISABLE: onAccountChange,
@@ -357,6 +382,8 @@ async function raise(alert: Alert, entry: AuditEntry): Promise<void> {
 let queue: Promise<void> = Promise.resolve();
 
 export const securityAlertService = {
+  findLoginSuspicion,
+
   /** Checks an access that was just recorded. Returns at once and never throws. */
   check(entry: AuditEntry): void {
     const rule = RULES[entry.action];

@@ -16,9 +16,10 @@ import { billingService } from '../services/billing.service.js';
 import { recordAccess } from '../services/accessLog.service.js';
 import { optionalAuth, authenticateToken, needsTwoFactorSetup, STAFF_COOKIE } from '../middleware/auth.js';
 import { serializeUserWithPlan, setAuthCookie } from '../utils/authSession.js';
-import { twoFactorService } from '../services/twoFactor.service.js';
+import { requiredSecondStep } from '../services/secondStep.service.js';
 import twoFactorRoutes from './twoFactor.routes.js';
 import googleRoutes from './google.routes.js';
+import loginPinRoutes from './loginPin.routes.js';
 import { effectiveRole } from '../middleware/rbac.js';
 import {
   changePasswordLimiter,
@@ -60,6 +61,7 @@ function serializeUser(user: User) {
 
 router.use('/2fa', twoFactorRoutes);
 router.use('/google', googleRoutes);
+router.use('/pin', loginPinRoutes);
 
 router.post('/register', registerLimiters, async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -84,9 +86,10 @@ router.post('/login', loginLimiters, async (req: Request, res: Response, next: N
   try {
     const { email, password } = req.body ?? {};
     const user = await loginWithPassword(email, password);
-    if (await twoFactorService.isEnabled(user.id)) {
-      // No session yet: only the proof that the password was right, for POST /api/auth/2fa/login
-      res.status(200).json({ success: true, twoFactorRequired: true, challengeToken: twoFactorService.createChallenge(user) });
+    const secondStep = await requiredSecondStep(req, user);
+    if (secondStep) {
+      // No session yet: only the proof that the password was right, for /api/auth/2fa/login or /api/auth/pin
+      res.status(200).json({ success: true, ...secondStep });
       return;
     }
     setAuthCookie(res, generateJWT(user));

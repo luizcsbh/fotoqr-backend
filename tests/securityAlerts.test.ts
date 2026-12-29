@@ -36,6 +36,17 @@ async function createAccount(name: string, email = `${name}@example.com`) {
 const login = (email: string, password: string, ip: string, agent = CHROME) =>
   request(app).post('/api/auth/login').set('X-Forwarded-For', ip).set('User-Agent', agent).send({ email, password });
 
+/** Logs in and, when the login is suspicious, confirms it with the PIN of the e-mail. */
+async function enter(email: string, ip: string, agent = CHROME) {
+  const first = await login(email, PASSWORD, ip, agent).expect(200);
+  if (!first.body.pinRequired) return;
+  const pin = mails.mock.calls.at(-1)![0].html.match(/>(\d{6})</)![1];
+  await request(app).post('/api/auth/pin').set('X-Forwarded-For', ip).set('User-Agent', agent)
+    .send({ challengeToken: first.body.challengeToken, pin }).expect(200);
+}
+/** E-mails sent, except the PINs. */
+const alertMails = () => mails.mock.calls.map(([m]) => m).filter((m) => !m.subject.startsWith('Confirme que é você'));
+
 async function alertsOf(rule: string) {
   await securityAlertService.idle();
   const rows = await db.select().from(auditLogs).where(eq(auditLogs.action, 'SECURITY_ALERT')).orderBy(desc(auditLogs.id));
@@ -84,7 +95,11 @@ describe('Alertas', () => {
   it('uso normal não gera alerta', async () => {
     const user = await createAccount('normal');
     await login(user.email, 'Senha-Errada-1', '21.0.0.1').expect(401);
-    for (let i = 0; i < 3; i += 1) await login(user.email, PASSWORD, `21.0.0.${i + 1}`).expect(200);
+    const agent = request.agent(app);
+    for (let i = 0; i < 3; i += 1) {
+      const res = await agent.post('/api/auth/login').set('X-Forwarded-For', `21.0.0.${i + 1}`).set('User-Agent', CHROME).send({ email: user.email, password: PASSWORD });
+      expect(res.body.user.id).toBe(user.id);
+    }
     await securityAlertService.idle();
     expect(await inbox(user.id)).toHaveLength(0);
     expect(mails).not.toHaveBeenCalled();
@@ -93,13 +108,13 @@ describe('Alertas', () => {
   it('login depois de 5 erros avisa o dono e o super admin, uma vez por hora', async () => {
     const user = await createAccount('vitima');
     for (let i = 0; i < 5; i += 1) await login(user.email, 'Senha-Errada-1', '22.0.0.1');
-    await login(user.email, PASSWORD, '22.0.0.1').expect(200);
-    await login(user.email, PASSWORD, '22.0.0.1').expect(200);
+    await enter(user.email, '22.0.0.1');
+    await enter(user.email, '22.0.0.1');
     expect(await alertsOf('login_after_failures')).toHaveLength(1);
     const [notice] = await inbox(user.id);
     expect(notice).toMatchObject({ level: 'critical' });
     expect(notice.message).toContain('troque sua senha');
-    expect(mails.mock.calls.map(([m]) => m.to).sort()).toEqual(['admin@fotoqr.com', user.email]);
+    expect(alertMails().map((m) => m.to).sort()).toEqual(['admin@fotoqr.com', user.email]);
   });
 
   it('10 erros na mesma conta, de endereços diferentes, avisam só o super admin e sem e-mail', async () => {
@@ -130,13 +145,14 @@ describe('Alertas', () => {
     await login(user.email, PASSWORD, '26.0.0.1').expect(200);
     await securityAlertService.idle();
     expect(await inbox(user.id)).toHaveLength(0);
-    await login(user.email, PASSWORD, '26.0.0.1', IPHONE).expect(200);
-    await login(user.email, PASSWORD, '26.0.0.2', IPHONE).expect(200);
+    await enter(user.email, '26.0.0.1', IPHONE);
+    await enter(user.email, '26.0.0.2', IPHONE);
     await securityAlertService.idle();
     const notices = await inbox(user.id);
     expect(notices).toHaveLength(1);
     expect(notices[0].message).toContain('Safari no iPhone');
-    expect(mails.mock.calls.map(([m]) => m.to)).toEqual([user.email]);
+    // By e-mail the owner already got the PIN
+    expect(alertMails()).toHaveLength(0);
   });
 
   it('senha certa com 3 códigos errados avisa que a senha pode ter vazado', async () => {
@@ -178,10 +194,11 @@ describe('Alertas', () => {
 
   it('falha no alerta não impede o login', async () => {
     const user = await createAccount('resiliente');
-    mails.mockRejectedValueOnce(new Error('sem e-mail'));
-    await login(user.email, PASSWORD, '28.0.0.1').expect(200);
-    await login(user.email, PASSWORD, '28.0.0.1', IPHONE).expect(200);
+    for (let i = 0; i < 5; i += 1) await login(user.email, 'Senha-Errada-1', '28.0.0.1');
+    mails.mockResolvedValueOnce('pin').mockRejectedValue(new Error('sem e-mail'));
+    await enter(user.email, '28.0.0.1');
     await securityAlertService.idle();
+    mails.mockResolvedValue('ok');
     expect(await inbox(user.id)).toHaveLength(1);
   });
 });

@@ -1,11 +1,14 @@
 import { Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { effectiveRole } from '../middleware/rbac.js';
 import { User } from '../models/schema.js';
 import { planService } from '../services/plan.service.js';
+import { rememberBrowser } from './knownBrowser.js';
 import { logger } from './logger.js';
 
 export function setAuthCookie(res: Response, token: string): void {
+  rememberBrowser(res, jwt.decode(token) as { id: number; tv?: number });
   res.cookie('fotoqr_token', token, {
     httpOnly: true,
     secure: env.NODE_ENV === 'production',

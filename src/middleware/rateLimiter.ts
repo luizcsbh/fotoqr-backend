@@ -5,6 +5,7 @@ import rateLimit, { Options } from 'express-rate-limit';
 import { env } from '../config/env.js';
 import { extractToken } from './auth.js';
 import { recordAccess } from '../services/accessLog.service.js';
+import { loginPinService } from '../services/loginPin.service.js';
 import { twoFactorService } from '../services/twoFactor.service.js';
 
 /** An IPv6 connection owns a whole /64, so its addresses count as one. */
@@ -152,6 +153,17 @@ export const twoFactorLoginLimiter = failureLimiter(
   10,
   (req) => {
     const challenge = twoFactorService.readChallenge((req as Request).body?.challengeToken);
+    return challenge ? `user:${challenge.id}` : ipKey(req as Request);
+  },
+  TOO_MANY_CODES
+);
+
+/** Each PIN has its own limit; this one covers PINs asked for in sequence. */
+export const loginPinLimiter = failureLimiter(
+  15 * MINUTE,
+  15,
+  (req) => {
+    const challenge = loginPinService.readChallenge((req as Request).body?.challengeToken);
     return challenge ? `user:${challenge.id}` : ipKey(req as Request);
   },
   TOO_MANY_CODES

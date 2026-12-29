@@ -587,6 +587,26 @@ export async function ensureSchema(): Promise<void> {
   }
 
   try {
+    // PIN of suspicious logins (see migration 0027)
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS login_pins (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pin_hash VARCHAR(64) NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        sends INTEGER NOT NULL DEFAULT 1,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS login_pins_user_idx ON login_pins(user_id);
+    `));
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (PIN de login):', err);
+  }
+
+  try {
     await widenEncryptedColumns();
   } catch (err) {
     logger.error('Falha ao aplicar ajustes de schema na inicialização (colunas criptografadas):', err);

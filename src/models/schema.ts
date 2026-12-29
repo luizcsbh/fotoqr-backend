@@ -760,6 +760,25 @@ export const userRecoveryCodes = pgTable(
   (table) => [index('user_recovery_codes_user_idx').on(table.userId)]
 );
 
+/** PIN sent by e-mail to confirm a suspicious login. Only its hash is stored. */
+export const loginPins = pgTable(
+  'login_pins',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    pinHash: varchar('pin_hash', { length: 64 }).notNull(),
+    attempts: integer('attempts').default(0).notNull(),
+    sends: integer('sends').default(1).notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('login_pins_user_idx').on(table.userId)]
+);
+
 export const passwordResetTokensRelations = relations(passwordResetTokens, ({ one }) => ({
   user: one(users, {
     fields: [passwordResetTokens.userId],

@@ -6,7 +6,7 @@ import { recordAccess } from '../services/accessLog.service.js';
 import { generateJWT } from '../services/auth.service.js';
 import { billingService } from '../services/billing.service.js';
 import { googleAuthService } from '../services/googleAuth.service.js';
-import { twoFactorService } from '../services/twoFactor.service.js';
+import { requiredSecondStep } from '../services/secondStep.service.js';
 import { serializeUserWithPlan, setAuthCookie } from '../utils/authSession.js';
 import { HttpError } from '../utils/httpError.js';
 
@@ -38,8 +38,9 @@ router.post(
     }
     try {
       const { user, isNew } = await googleAuthService.signIn(credential, options);
-      if (await twoFactorService.isEnabled(user.id)) {
-        res.status(200).json({ success: true, twoFactorRequired: true, challengeToken: twoFactorService.createChallenge(user) });
+      const secondStep = isNew ? null : await requiredSecondStep(req, user);
+      if (secondStep) {
+        res.status(200).json({ success: true, ...secondStep });
         return;
       }
       setAuthCookie(res, generateJWT(user));
