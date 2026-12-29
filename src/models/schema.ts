@@ -66,6 +66,9 @@ export const users = pgTable(
     avatarData: bytea('avatar_data'),
     avatarMimeType: varchar('avatar_mime_type', { length: 50 }),
     passwordHash: text('password_hash'),
+    // Linked Google account: its permanent id ("sub") and its e-mail, which may differ from the account's
+    googleId: varchar('google_id', { length: 255 }),
+    googleEmail: varchar('google_email', { length: 255 }),
     role: varchar('role', { length: 50 }).default('user').notNull(),
     accountType: varchar('account_type', { length: 20 }).default('personal').notNull(),
     defaultOrganizationId: integer('default_organization_id'),
@@ -81,6 +84,11 @@ export const users = pgTable(
     uniqueIndex('users_password_email_unique_idx')
       .on(sql`lower(${table.email})`)
       .where(sql`${table.passwordHash} IS NOT NULL`),
+    uniqueIndex('users_google_id_unique_idx').on(table.googleId),
+    // One account per e-mail among those that can log in, with a password or with Google
+    uniqueIndex('users_login_email_unique_idx')
+      .on(sql`lower(${table.email})`)
+      .where(sql`${table.passwordHash} IS NOT NULL OR ${table.googleId} IS NOT NULL`),
   ]
 );
 

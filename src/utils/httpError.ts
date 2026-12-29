@@ -2,7 +2,9 @@
 export class HttpError extends Error {
   constructor(
     message: string,
-    readonly statusCode: number
+    readonly statusCode: number,
+    /** Lets the frontend tell apart errors it reacts to */
+    readonly code?: string
   ) {
     super(message);
   }

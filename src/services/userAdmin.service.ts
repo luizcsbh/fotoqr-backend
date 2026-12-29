@@ -44,8 +44,9 @@ export interface ManagedUser {
   createdAt: Date;
   eventCount: number;
   photoCount: number;
-  /** False for DJ/reader accounts created by an exclusive link: they have no password to log in */
   hasPassword: boolean;
+  /** Without a password nor Google: a DJ/reader account that only enters by an exclusive link */
+  hasGoogle: boolean;
   /** Listed in SUPER_ADMIN_EMAIL: always super admin, cannot be changed or removed here */
   isProtected: boolean;
 }
@@ -92,6 +93,7 @@ const superAdminEmails = (): string[] =>
 export const eventCount = sql<number>`(select count(*)::int from events ev where ev.user_id = "users"."id")`;
 export const photoCount = sql<number>`(select count(*)::int from photos ph join events ev on ev.id = ph.event_id where ev.user_id = "users"."id")`;
 const hasPassword = sql<boolean>`("users"."password_hash" IS NOT NULL)`;
+const hasGoogle = sql<boolean>`("users"."google_id" IS NOT NULL)`;
 
 function toManagedUser(row: {
   id: number;
@@ -105,6 +107,7 @@ function toManagedUser(row: {
   eventCount: number;
   photoCount: number;
   hasPassword: boolean;
+  hasGoogle: boolean;
 }, planMeta?: {
   planSlug: string;
   planName: string;
@@ -121,6 +124,7 @@ function toManagedUser(row: {
     isActive: row.isActive,
     createdAt: row.createdAt,
     hasPassword: Boolean(row.hasPassword),
+    hasGoogle: Boolean(row.hasGoogle),
     role: effectiveRole(row.role, row.email),
     accountType: row.accountType === 'company' ? 'company' : 'personal',
     organizationId: row.defaultOrganizationId ?? null,
@@ -278,6 +282,7 @@ export const userAdminService = {
         eventCount,
         photoCount,
         hasPassword,
+        hasGoogle,
       })
       .from(users)
       .where(where)
@@ -439,6 +444,7 @@ export const userAdminService = {
         eventCount,
         photoCount,
         hasPassword,
+        hasGoogle,
       })
       .from(users)
       .where(eq(users.id, userId))
