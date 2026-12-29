@@ -16,14 +16,20 @@ import { forgetTokenVersion } from '../middleware/auth.js';
 import { effectiveRole, isSuperAdminEmail } from '../middleware/rbac.js';
 import { planService } from './plan.service.js';
 
-export interface PasswordRegistration {
-  name: string;
-  email: string;
-  password: string;
+export interface SignupOptions {
   accountType?: AccountType;
   companyName?: string;
   planSlug?: string;
 }
+
+export interface PasswordRegistration extends SignupOptions {
+  name: string;
+  email: string;
+  password: string;
+}
+
+/** Accounts someone can log in to. DJ/reader accounts opened only by an exclusive link have neither. */
+const canLogIn = sql`(${users.passwordHash} IS NOT NULL OR ${users.googleId} IS NOT NULL)`;
 
 export class AuthServiceError extends Error {
   constructor(message: string, public readonly statusCode: number) {
@@ -85,16 +91,18 @@ function validateEmailAndPassword(email: string, password: string): void {
   validatePassword(password);
 }
 
-export async function registerWithPassword({
-  name,
-  email,
-  password,
-  accountType,
-  companyName,
-  planSlug,
-}: PasswordRegistration): Promise<User> {
-  const normalizedEmail = typeof email === 'string' ? normalizeEmail(email) : '';
-  const normalizedName = typeof name === 'string' ? name.trim() : '';
+/** Account that logs in with this e-mail, whatever the method. */
+export async function findLoginAccount(email: string): Promise<User | undefined> {
+  const [user] = await db
+    .select()
+    .from(users)
+    .where(and(sql`lower(${users.email}) = ${email}`, canLogIn))
+    .limit(1);
+  return user;
+}
+
+/** Account type and plan of a sign-up, checked before anything is written. */
+export async function resolveSignupPlan({ accountType, planSlug }: SignupOptions) {
   let normalizedAccountType: AccountType = accountType === 'company' ? 'company' : 'personal';
 
   if (accountType !== undefined && accountType !== 'personal' && accountType !== 'company') {
@@ -110,51 +118,27 @@ export async function registerWithPassword({
     validatedPlanSlug = chosenPlan.slug;
     normalizedAccountType = chosenPlan.segment === 'company' ? 'company' : 'personal';
   }
+  return { accountType: normalizedAccountType, planSlug: validatedPlanSlug };
+}
 
-  validateEmail(normalizedEmail);
-  validateNewPasswordStrength(password, [normalizedName, normalizedEmail]);
-  if (normalizedName.length < 2 || normalizedName.length > 255) {
-    throw new AuthServiceError('Informe um nome entre 2 e 255 caracteres.', 400);
-  }
-
-  const [existingUser] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(
-      sql`lower(${users.email}) = ${normalizedEmail}`,
-      sql`${users.passwordHash} IS NOT NULL`
-    ))
-    .limit(1);
-
-  if (existingUser) {
-    throw new AuthServiceError('Este e-mail já possui uma conta. Entre com o método usado no cadastro.', 409);
-  }
-
-  // Super admin rights come from the e-mail alone and sign-up does not verify who owns it, so these
-  // accounts are only created by the server (SUPER_ADMIN_PASSWORD)
-  if (isSuperAdminEmail(normalizedEmail)) {
+/** Creates the account with its workspace. The e-mail and the login method were already checked. */
+export async function createAccount(
+  data: Pick<User, 'email' | 'name'> & Partial<Pick<User, 'passwordHash' | 'googleId' | 'googleEmail'>>,
+  plan: Awaited<ReturnType<typeof resolveSignupPlan>>,
+  companyName?: string
+): Promise<User> {
+  // Super admin rights come from the e-mail alone, so these accounts are only created by the server
+  // (SUPER_ADMIN_PASSWORD)
+  if (isSuperAdminEmail(data.email)) {
     throw new AuthServiceError('Não é possível criar uma conta com este e-mail.', 403);
   }
-
-  const passwordHash = await bcrypt.hash(password, 12);
   try {
     const [user] = await db
       .insert(users)
-      .values({
-        email: normalizedEmail,
-        name: normalizedName,
-        passwordHash,
-        accountType: normalizedAccountType,
-      })
+      .values({ ...data, accountType: plan.accountType })
       .returning();
 
-    await planService.provisionWorkspaceForUser(
-      user.id,
-      user.name,
-      normalizedAccountType,
-      companyName,
-      validatedPlanSlug
-    );
+    await planService.provisionWorkspaceForUser(user.id, user.name, plan.accountType, companyName, plan.planSlug);
     const [freshUser] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
     return freshUser ?? user;
   } catch (error) {
@@ -163,6 +147,25 @@ export async function registerWithPassword({
     }
     throw error;
   }
+}
+
+export async function registerWithPassword({ name, email, password, companyName, ...options }: PasswordRegistration): Promise<User> {
+  const normalizedEmail = typeof email === 'string' ? normalizeEmail(email) : '';
+  const normalizedName = typeof name === 'string' ? name.trim() : '';
+  const plan = await resolveSignupPlan(options);
+
+  validateEmail(normalizedEmail);
+  validateNewPasswordStrength(password, [normalizedName, normalizedEmail]);
+  if (normalizedName.length < 2 || normalizedName.length > 255) {
+    throw new AuthServiceError('Informe um nome entre 2 e 255 caracteres.', 400);
+  }
+
+  if (await findLoginAccount(normalizedEmail)) {
+    throw new AuthServiceError('Este e-mail já possui uma conta. Entre com o método usado no cadastro.', 409);
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  return createAccount({ email: normalizedEmail, name: normalizedName, passwordHash }, plan, companyName);
 }
 
 export async function loginWithPassword(email: string, password: string): Promise<User> {
@@ -327,11 +330,8 @@ export async function requestPasswordReset(email: string): Promise<void> {
   validateEmail(email);
   const normalizedEmail = normalizeEmail(email);
 
-  const [user] = await db
-    .select({ id: users.id, name: users.name, email: users.email })
-    .from(users)
-    .where(and(sql`lower(${users.email}) = ${normalizedEmail}`, sql`${users.passwordHash} IS NOT NULL`))
-    .limit(1);
+  // Also for accounts that only use Google: this is how they get a password
+  const user = await findLoginAccount(normalizedEmail);
 
   // Always succeed silently (anti-enumeration)
   if (!user) return;
@@ -436,11 +436,7 @@ export async function resetPasswordWithToken(
   rawToken = rawToken.trim();
   const normalizedEmail = normalizeEmail(email);
 
-  const [user] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(sql`lower(${users.email}) = ${normalizedEmail}`, sql`${users.passwordHash} IS NOT NULL`))
-    .limit(1);
+  const user = await findLoginAccount(normalizedEmail);
 
   if (!user) {
     throw new AuthServiceError('Token inválido ou expirado.', 400);
@@ -477,10 +473,19 @@ export async function resetPasswordWithToken(
 
   // Set new password
   const passwordHash = await bcrypt.hash(newPassword, 12);
-  // New session version: whoever was using the old password (or a stolen session) is signed out
+  // New session version: whoever was using the old password (or a stolen session) is signed out.
+  // A Google account with another e-mail is unlinked too: the link in the e-mail only proves who owns
+  // the account's own address, and whoever got in before could have left theirs linked
+  const isSameEmail = sql`${users.googleEmail} = lower(${users.email})`;
   await db
     .update(users)
-    .set({ passwordHash, tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: new Date() })
+    .set({
+      passwordHash,
+      googleId: sql`CASE WHEN ${isSameEmail} THEN ${users.googleId} END`,
+      googleEmail: sql`CASE WHEN ${isSameEmail} THEN ${users.googleEmail} END`,
+      tokenVersion: sql`${users.tokenVersion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, user.id));
   forgetTokenVersion(user.id);
 

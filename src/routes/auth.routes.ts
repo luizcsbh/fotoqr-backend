@@ -18,6 +18,7 @@ import { optionalAuth, authenticateToken, needsTwoFactorSetup, STAFF_COOKIE } fr
 import { serializeUserWithPlan, setAuthCookie } from '../utils/authSession.js';
 import { twoFactorService } from '../services/twoFactor.service.js';
 import twoFactorRoutes from './twoFactor.routes.js';
+import googleRoutes from './google.routes.js';
 import { effectiveRole } from '../middleware/rbac.js';
 import {
   changePasswordLimiter,
@@ -58,6 +59,7 @@ function serializeUser(user: User) {
 }
 
 router.use('/2fa', twoFactorRoutes);
+router.use('/google', googleRoutes);
 
 router.post('/register', registerLimiters, async (req: Request, res: Response, next: NextFunction) => {
   try {

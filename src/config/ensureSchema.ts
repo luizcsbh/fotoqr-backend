@@ -99,6 +99,21 @@ export async function ensureSuperAdmin(): Promise<void> {
  */
 export async function ensureSchema(): Promise<void> {
   try {
+    // Google sign-in (see migration 0026). First of all: every query on users names these columns
+    await db.execute(sql.raw(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email VARCHAR(255);
+    `));
+    await db.execute(sql.raw(`
+      CREATE UNIQUE INDEX IF NOT EXISTS users_google_id_unique_idx ON users (google_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS users_login_email_unique_idx
+        ON users (lower(email)) WHERE password_hash IS NOT NULL OR google_id IS NOT NULL;
+    `));
+  } catch (err) {
+    logger.error('Falha ao aplicar ajustes de schema na inicialização (login com Google):', err);
+  }
+
+  try {
     // User management and platform audit trail. Runs before ensureSuperAdmin, which inserts users
     // (an insert names every column of the table, is_active included).
     await db.execute(sql.raw(`

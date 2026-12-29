@@ -26,9 +26,12 @@ async function findUser(userId: number): Promise<User> {
   return user;
 }
 
-async function requirePassword(userId: number, password: unknown): Promise<User> {
+export async function requirePassword(userId: number, password: unknown): Promise<User> {
   const user = await findUser(userId);
-  if (typeof password !== 'string' || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+  if (!user.passwordHash) {
+    throw new HttpError('Sua conta ainda não tem senha. Crie uma em "Minha conta" para continuar.', 400, 'PASSWORD_NOT_SET');
+  }
+  if (typeof password !== 'string' || !(await bcrypt.compare(password, user.passwordHash))) {
     throw new HttpError('A senha está incorreta.', 400);
   }
   return user;
@@ -168,7 +171,7 @@ export const twoFactorService = {
     return db.transaction((tx) => issueRecoveryCodes(tx, userId));
   },
 
-  /** Proof, valid for 5 minutes, that the password was right; exchanged for a session with a code. */
+  /** Proof, valid for 5 minutes, that the first step (password or Google) was right; exchanged for a session with a code. */
   createChallenge(user: User): string {
     return jwt.sign({ id: user.id, tv: user.tokenVersion }, CHALLENGE_SECRET, { expiresIn: '5m' });
   },
@@ -186,7 +189,7 @@ export const twoFactorService = {
     const user = challenge ? await findUser(challenge.id) : null;
     // A password change or a deactivation since the first step cancels it
     if (!challenge || !user?.isActive || user.tokenVersion !== challenge.tv) {
-      throw new HttpError('Sua tentativa de login expirou. Entre com a senha novamente.', 401);
+      throw new HttpError('Sua tentativa de login expirou. Entre novamente.', 401);
     }
     return { user, method: await requireCode(user.id, code) };
   },

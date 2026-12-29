@@ -34,6 +34,8 @@ export interface EnvConfig {
   WHATSAPP_PHONE_NUMBER_ID: string | undefined;
   // Approved WhatsApp template with body variables for guest name, event title and survey link
   WHATSAPP_SURVEY_TEMPLATE: string;
+  // Google sign-in — optional; the button only shows up when the client ID is set
+  GOOGLE_CLIENT_ID: string | undefined;
   // Super Admin (Full access to all created events)
   SUPER_ADMIN_EMAIL: string | undefined;
   SUPER_ADMIN_PASSWORD: string | undefined;
@@ -77,6 +79,7 @@ export const env: EnvConfig = {
   WHATSAPP_API_TOKEN: process.env.WHATSAPP_API_TOKEN || undefined,
   WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID || undefined,
   WHATSAPP_SURVEY_TEMPLATE: process.env.WHATSAPP_SURVEY_TEMPLATE || 'event_satisfaction_survey',
+  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID?.trim() || undefined,
   // Super Admin
   SUPER_ADMIN_EMAIL: process.env.SUPER_ADMIN_EMAIL || undefined,
   SUPER_ADMIN_PASSWORD: process.env.SUPER_ADMIN_PASSWORD || undefined,

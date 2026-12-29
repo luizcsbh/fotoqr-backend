@@ -60,7 +60,7 @@ async function findPerson(entry: AuditEntry): Promise<Person | null> {
   const [person] = await db
     .select({ id: users.id, name: users.name, email: users.email })
     .from(users)
-    .where(id ? eq(users.id, id) : and(sql`lower(${users.email}) = ${email!.toLowerCase()}`, sql`${users.passwordHash} IS NOT NULL`))
+    .where(id ? eq(users.id, id) : and(sql`lower(${users.email}) = ${email!.toLowerCase()}`, sql`(${users.passwordHash} IS NOT NULL OR ${users.googleId} IS NOT NULL)`))
     .limit(1);
   return person ?? null;
 }
@@ -194,6 +194,8 @@ const ACCOUNT_CHANGES: Record<string, string> = {
   PASSWORD_CHANGE: 'A senha da sua conta foi alterada',
   PASSWORD_RESET: 'A senha da sua conta foi redefinida pelo link de e-mail',
   TWO_FACTOR_DISABLE: 'A verificação em duas etapas da sua conta foi desativada',
+  GOOGLE_LINK: 'Uma conta Google foi vinculada à sua conta',
+  GOOGLE_UNLINK: 'A conta Google foi desvinculada da sua conta',
 };
 
 /** Normal when the owner did it, serious otherwise: only the owner can tell. */
@@ -273,6 +275,8 @@ const RULES: Record<string, (entry: AuditEntry) => Promise<Alert[]>> = {
   PASSWORD_CHANGE: onAccountChange,
   PASSWORD_RESET: onAccountChange,
   TWO_FACTOR_DISABLE: onAccountChange,
+  GOOGLE_LINK: onAccountChange,
+  GOOGLE_UNLINK: onAccountChange,
   ACCESS_DENIED: onAccessDenied,
   STAFF_LINK_FAILED: onStaffLinkFailed,
   DATA_EXPORT: onExport,

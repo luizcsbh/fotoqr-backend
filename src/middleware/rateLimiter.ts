@@ -157,7 +157,7 @@ export const twoFactorLoginLimiter = failureLimiter(
   TOO_MANY_CODES
 );
 
-/** Password and codes typed in the settings. Must run after authenticateToken. */
+/** Password and codes typed in the settings (two-step verification and Google account). Must run after authenticateToken. */
 export const twoFactorLimiter = failureLimiter(15 * MINUTE, 10, (req) => String((req as Request).user!.id), TOO_MANY_CODES);
 
 /**
@@ -175,6 +175,19 @@ export const registerLimiters = [
     message: { success: false, error: TOO_MANY_SIGNUPS },
   }),
 ];
+
+/** Refused Google logins. Loose: there is nothing to guess, the token is signed by Google. */
+export const googleLoginLimiter = failureLimiter(15 * MINUTE, 50, (req) => ipKey(req as Request), TOO_MANY_LOGINS);
+
+export const googleSignupLimiter = rateLimit({
+  windowMs: 60 * MINUTE,
+  max: 30,
+  keyGenerator: (req) => ipKey(req as Request),
+  skip: (req) => !req.body?.signup,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: TOO_MANY_SIGNUPS },
+});
 
 export const FORGOT_PASSWORD_ANSWER = {
   success: true,
